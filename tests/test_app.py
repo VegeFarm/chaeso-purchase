@@ -11,7 +11,7 @@ def make_html(no='S202701010001',date='2027-01-01',rows=None):
     obj={'slip':{'trade_slip_de_no':no,'date':date},'goods':rows,'amount':{'total':sum(x['sum_amount'] for x in rows)}}
     return ('<input name="statement" value="'+html.escape(json.dumps(obj,ensure_ascii=False),quote=True)+'">').encode()
 def book():
-    w=Workbook();s=w.active;s.title='매입기록';s.append(['매입일','상품명','매입량','매입총액','단가','월']);s.append(['2026-07-01','래디시',15,10000,667,'7월']);s.append(['2026-07-02','래디시',3,3000,1000,'7월']);s=w.create_sheet('품목환산표');s.append(['원본품명','변환품명','단위','1개당 환산수량','사용여부']);s.append(['적환(레디쉬)','래디시','BOX',2,'사용']);s=w.create_sheet('전표관리');s.append(['전표번호','매입일','처리상태']);s.append(['legacy001','2026-07-01','처리완료']);b=io.BytesIO();w.save(b);return b.getvalue()
+    w=Workbook();s=w.active;s.title='매입기록';s.append(['매입일','상품명','매입량','매입총액','단가','월']);s.append(['2026-07-01','래디시',15,10000,34516.12903225807,'7월']);s.append(['2026-07-02','래디시',3,3000,1000,'7월']);s=w.create_sheet('품목환산표');s.append(['원본품명','변환품명','단위','1개당 환산수량','사용여부']);s.append(['적환(레디쉬)','래디시','BOX',2,'사용']);s=w.create_sheet('전표관리');s.append(['전표번호','매입일','처리상태']);s.append(['legacy001','2026-07-01','처리완료']);b=io.BytesIO();w.save(b);return b.getvalue()
 def test_full():
     with TestClient(app) as client:
         assert client.get('/').status_code==401
@@ -26,6 +26,9 @@ def test_full():
         r=client.post('/import',data=form,files={'xlsx':('a.xlsx',book())});assert 'already' in r.text,r.text
         with engine.connect() as c:
             assert c.execute(select(func.count()).select_from(records)).scalar()==2
+            assert c.execute(select(records.c.original_price).order_by(records.c.id)).scalars().first()==Decimal('34516.12903226')
+            assert c.execute(select(func.sum(records.c.amount))).scalar()==13000
+            assert c.execute(select(audit.c.id).where(audit.c.action=='이전 원본 단가 정밀도 보존')).first() is not None
             i=lookup(c,'래디시');assert i==lookup(c,'래디쉬');assert c.execute(select(func.sum(records.c.quantity))).scalar()==18
         r=client.post('/upload',data={'csrf':TOKEN},files={'html':('a.html',make_html())});assert '전표 상세' in r.text,r.text
         assert '대기' in r.text
@@ -54,3 +57,13 @@ def test_full():
         with engine.connect() as c:assert c.execute(select(func.count()).select_from(records)).scalar()==3
         assert client.get('/api/v1/materials').json()[0]['id']==code(i)
 
+
+
+def test_price_precision():
+    import pytest
+    assert historical_price('34516.12903225807') == Decimal('34516.12903226')
+    assert historical_price('1.123456785') == Decimal('1.12345679')
+    assert historical_price('₩1,234.56789') == Decimal('1234.56789000')
+    for bad in ('NaN','Infinity','1e19','oops'):
+        with pytest.raises(ValueError):historical_price(bad)
+    with pytest.raises(ValueError):number('1.123456789')
