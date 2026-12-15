@@ -1,9 +1,8 @@
-import re, json, unicodedata, hashlib, io, zipfile
-from datetime import date,datetime,timedelta
-from decimal import Decimal,InvalidOperation,ROUND_HALF_UP
+import re, json, unicodedata
+from datetime import date,datetime
+from decimal import Decimal,InvalidOperation
 from sqlalchemy import select,insert,update,delete,func,or_
 from bs4 import BeautifulSoup
-from openpyxl import load_workbook
 from .db import *
 
 def key(x):return ''.join(unicodedata.normalize('NFKC',str(x or '')).split()).casefold()
@@ -17,17 +16,6 @@ def number(x, positive=False):
     except (InvalidOperation,ValueError):raise ValueError(f'숫자 확인 필요: {x}')
     if not v.is_finite() or abs(v)>=Decimal('1e19') or v!=v.quantize(Decimal('0.00000001')) or (positive and v<=0):raise ValueError(f'숫자 범위/양수 확인: {x}')
     return v
-
-def historical_price(x):
-    # Excel formula results may contain more decimal places than NUMERIC(28,8).
-    # Only historical unit prices are rounded; quantities and amounts remain strict.
-    try:
-        v=Decimal(str(x).replace(',','').replace('₩','').strip())
-        if not v.is_finite() or abs(v)>=Decimal('1e19'):
-            raise ValueError(f'숫자 범위/양수 확인: {x}')
-        return number(v.quantize(Decimal('0.00000001'),rounding=ROUND_HALF_UP))
-    except (InvalidOperation,ValueError):
-        raise ValueError(f'기존 단가 숫자 확인: {x}')
 
 def day(x):
     if isinstance(x,datetime):return x.date()
@@ -128,85 +116,3 @@ def cancel(c,i):
     c.execute(delete(records).where(records.c.line_id.in_([r['id'] for r in rs])))
     c.execute(update(slips).where(slips.c.id==i).values(cancelled=True))
 
-def mapping_text(text):
-    result={}
-    for line in text.splitlines():
-        if not line.strip():continue
-        if '=' not in line:raise ValueError('이름 연결은 기존명=기준명 형식')
-        a,b=map(name,line.split('=',1));k=key(a)
-        if k in result and result[k]!=b:raise ValueError(f'이름 연결 중복: {a}')
-        result[k]=b
-    if any(key(v) in result and key(result[key(v)])!=key(v) for v in result.values()):raise ValueError('연쇄 이름 연결 금지: 최종 이름으로 직접 연결하세요.')
-    return result
-
-def workbook(data):
-    with zipfile.ZipFile(io.BytesIO(data)) as z:
-        if sum(x.file_size for x in z.infolist())>80*1024*1024:raise ValueError('압축 해제 크기 80MB 초과')
-    w=load_workbook(io.BytesIO(data),read_only=True,data_only=True)
-    result={}
-    for s in ('매입기록','품목환산표','전표관리','상품명변경','미등록상품','전표상세관리','설정'):
-        if s not in w.sheetnames:continue
-        sheet=w[s]; rows=[]
-        for idx,r in enumerate(sheet.iter_rows(values_only=True)):
-            if idx>100000:raise ValueError('시트당 10만 행 초과')
-            if idx==0 or any(x not in (None,'') for x in r):rows.append([str(x) if isinstance(x,(date,datetime)) else x for x in r])
-        result[s]=rows
-    w.close();return result
-
-def dict_rows(book,s,required):
-    rows=book.get(s,[])
-    if not rows:return []
-    hdr=[str(x or '').strip() for x in rows[0]]
-    if not set(required)<=set(hdr):raise ValueError(f'{s} 헤더 확인 필요: {required}')
-    return [dict(zip(hdr,r)) for r in rows[1:]]
-
-def import_book(c,book,source,maptext,import_rules=True):
-    source=name(source)
-    if len(source)>100:raise ValueError('출처 100자 이하')
-    mapping=mapping_text(maptext)
-    digest=hashlib.sha256(json.dumps([book,mapping,import_rules],ensure_ascii=False,sort_keys=True,default=str).encode()).hexdigest()
-    prior=c.execute(select(batches).where(batches.c.source==source)).mappings().first()
-    if prior:
-        if prior['digest']==digest:return dict(json.loads(prior['summary']),already=True)
-        raise ValueError('같은 출처의 내용이 변경되었습니다. 중복 방지를 위해 차단합니다.')
-    links={}
-    def material(s):
-        s=name(s);dest=mapping.get(key(s),s)
-        i=add_material(c,dest);alias(c,s,i)
-        current=c.execute(select(materials.c.name).where(materials.c.id==i)).scalar_one()
-        links[s]=current
-        return i
-    rr=dict_rows(book,'매입기록',['매입일','상품명','매입량','매입총액','단가'])
-    if not rr:raise ValueError('매입기록이 비어 있습니다.')
-    rule_rows=dict_rows(book,'품목환산표',['원본품명','변환품명','단위','1개당 환산수량','사용여부'])
-    history=dict_rows(book,'전표관리',['전표번호','매입일','처리상태'])
-    dates={day(r['매입일']) for r in rr};dates.update(day(r['매입일']) for r in history)
-    if c.execute(select(records.c.id).where(records.c.day.in_(dates)).limit(1)).first() or c.execute(select(slips.c.id).where(slips.c.day.in_(dates)).limit(1)).first():raise ValueError('기존 DB와 매입일이 겹칩니다. 중복 방지를 위해 이전을 중단합니다.')
-    qsum=Decimal(0);asum=Decimal(0);ids=set();seen=set();data=[];rounded_prices=[]
-    if import_rules:
-        for r in rule_rows:
-            k=key(r['원본품명'])
-            if k in seen:raise ValueError(f'원본품명 중복: {r["원본품명"]}')
-            seen.add(k);i=material(r['변환품명']);save_rule(c,r['원본품명'],i,r['단위'],r['1개당 환산수량'],active(r['사용여부']))
-    for j,r in enumerate(rr,1):
-        i=material(r['상품명']);ids.add(i);q=number(r['매입량']);a=number(r['매입총액']);p=historical_price(r['단가']) if r.get('단가') not in (None,'') else None
-        if p is not None and p!=Decimal(str(r['단가']).replace(',','').replace('₩','').strip()):
-            rounded_prices.append({'source_key':f'{source}:{j}','원본단가':str(r['단가']),'저장단가':str(p)})
-        qsum+=q;asum+=a;data.append(dict(day=day(r['매입일']),material_id=i,original_name=name(r['상품명']),quantity=q,amount=a,original_price=p,source_key=f'{source}:{j}'))
-    for start in range(0,len(data),500):c.execute(insert(records),data[start:start+500])
-    for r in history:
-        n=name(r['전표번호']); t=r.get('총금액');c.execute(insert(slips).values(number=n,day=day(r['매입일']),total=number(t) if t not in (None,'') else None,legacy=True,legacy_status=str(r['처리상태']),cancelled=False))
-    check=c.execute(select(func.count(),func.sum(records.c.quantity),func.sum(records.c.amount)).where(records.c.day.in_(dates))).one()
-    if tuple(check)!=(len(data),qsum,asum):raise ValueError('이전 후 검증 불일치')
-    expected={}
-    for r in data:
-        k=(r['day'],r['material_id']);q,a=expected.get(k,(Decimal(0),Decimal(0)));expected[k]=(q+r['quantity'],a+r['amount'])
-    actual={(r[0],r[1]):(r[2],r[3]) for r in c.execute(select(records.c.day,records.c.material_id,func.sum(records.c.quantity),func.sum(records.c.amount)).where(records.c.day.in_(dates)).group_by(records.c.day,records.c.material_id))}
-    if actual!=expected:raise ValueError('날짜별/원물별 수량 또는 금액 검증 불일치')
-    summary={'매입기록':len(data),'원물 수':len(ids),'전표':len(history),'환산규칙':len(rule_rows) if import_rules else 0,'매입량 합계(혼합단위 검증용)':str(qsum),'매입금액 합계':str(asum),'시작일':str(min(dates)),'종료일':str(max(dates)),'날짜별·원물별 검증':'일치','소수점 8자리 반올림 단가 건수':len(rounded_prices),'품명 연결표':dict(sorted(links.items())),'참고용 원본 시트':{s:len(v)-1 for s,v in book.items() if s not in ('매입기록','품목환산표','전표관리')}}
-    c.execute(insert(batches).values(source=source,digest=digest,summary=json.dumps(summary,ensure_ascii=False)));log(c,'과거자료 이전',summary)
-    if rounded_prices:log(c,'이전 원본 단가 정밀도 보존',{'source':source,'rows':rounded_prices})
-    # Preserve ancillary sheets as immutable audit snapshot, without pretending their rows are linked to aggregated historical purchases.
-    for s,v in book.items():
-        if s not in ('매입기록','품목환산표'):log(c,'이전 원본 '+s,{'source':source,'rows':v})
-    return summary

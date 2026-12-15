@@ -6,6 +6,10 @@ from fastapi import FastAPI,Request,Depends,HTTPException,Form,UploadFile,File
 from fastapi.security import HTTPBasic,HTTPBasicCredentials
 from fastapi.responses import HTMLResponse,RedirectResponse,StreamingResponse,JSONResponse
 from fastapi.templating import Jinja2Templates
+from fastapi.staticfiles import StaticFiles
+from openpyxl.cell import WriteOnlyCell
+from decimal import Decimal, ROUND_HALF_UP
+import unicodedata
 from sqlalchemy.exc import SQLAlchemyError
 from openpyxl import Workbook
 from .domain import *
@@ -24,6 +28,7 @@ def csrf(csrf:str=Form(...)):
 async def lifespan(app):
     init();yield
 app=FastAPI(title='채소팜 매입관리',lifespan=lifespan,docs_url=None,redoc_url=None,openapi_url=None)
+app.mount('/static', StaticFiles(directory=os.path.join(os.path.dirname(__file__),'static')), name='static')
 t=Jinja2Templates(directory=os.path.join(os.path.dirname(__file__),'templates'))
 t.env.globals.update(rm=code,csrf=TOKEN)
 def fmt(x):
@@ -32,9 +37,18 @@ def fmt(x):
         return f'{x:,.8f}'.rstrip('0').rstrip('.')
     return str(x)
 t.env.filters['num']=fmt
+def money(x):
+    if x is None:return '—'
+    return f'{Decimal(str(x)).quantize(Decimal("1"),rounding=ROUND_HALF_UP):,}원'
+t.env.filters['money']=money
+
+def korean_key(x):
+    # Modern Hangul syllables sort in 가나다 order, independent of DB locale.
+    return unicodedata.normalize('NFKC',str(x)).casefold()
+
 @app.middleware('http')
 async def headers(req,call_next):
-    r=await call_next(req);r.headers['Cache-Control']='no-store';r.headers['X-Content-Type-Options']='nosniff';r.headers['X-Frame-Options']='DENY';r.headers['Referrer-Policy']='no-referrer';r.headers['Content-Security-Policy']="default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";return r
+    r=await call_next(req);r.headers['Cache-Control']='no-store';r.headers['X-Content-Type-Options']='nosniff';r.headers['X-Frame-Options']='DENY';r.headers['Referrer-Policy']='no-referrer';r.headers['Content-Security-Policy']="default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";return r
 @app.get('/health')
 def health():
     try:
@@ -44,11 +58,11 @@ def health():
 def page(req,view,**kw):return t.TemplateResponse(request=req,name='index.html',context={'view':view,**kw})
 def err(req,e):
     if isinstance(e,SQLAlchemyError):logging.error('DB 작업 실패: %s',type(e).__name__);msg='DB 작업 실패. 변경은 취소되었습니다. 중복 또는 연결 상태를 확인하세요.'
-    elif isinstance(e,(ValueError,StatementFetchError,zipfile.BadZipFile)):msg=str(e)
+    elif isinstance(e,(ValueError,StatementFetchError)):msg=str(e)
     else:logging.error('작업 실패: %s',type(e).__name__);msg='처리 실패. 입력 파일/값을 확인하세요. 변경은 취소되었습니다.'
     return page(req,'error',message=msg)
 def go(url):return RedirectResponse(url,303)
-def get_materials(c):return c.execute(select(materials).order_by(materials.c.name)).mappings().all()
+def get_materials(c):return sorted(c.execute(select(materials)).mappings().all(),key=lambda r:(korean_key(r['name']),r['id']))
 def get_lines(c,i):return c.execute(select(lines,materials.c.name.label('current_name')).outerjoin(materials,lines.c.material_id==materials.c.id).where(lines.c.slip_id==i).order_by(lines.c.id)).mappings().all()
 @app.get('/',dependencies=[Depends(auth)])
 def home(req:Request):
@@ -62,7 +76,7 @@ def home(req:Request):
 @app.get('/materials',dependencies=[Depends(auth)])
 def material_page(req:Request):
     with engine.connect() as c:
-        ms=get_materials(c);als=c.execute(select(aliases).order_by(aliases.c.name)).mappings().all()
+        ms=get_materials(c);als=sorted(c.execute(select(aliases)).mappings().all(),key=lambda r:korean_key(r['name']))
     return page(req,'materials',ms=ms,als=als)
 @app.post('/materials',dependencies=[Depends(auth),Depends(csrf)])
 def material_add(req:Request,material_name:str=Form(...),base_unit:str=Form('')):
@@ -88,7 +102,7 @@ def alias_add(req:Request,old_name:str=Form(...),material_id:int=Form(...)):
 @app.get('/rules',dependencies=[Depends(auth)])
 def rule_page(req:Request,original:str='',source_unit:str=''):
     with engine.connect() as c:
-        ms=get_materials(c);rs=c.execute(select(rules,materials.c.name.label('material_name')).join(materials).order_by(rules.c.original)).mappings().all()
+        ms=get_materials(c);rs=sorted(c.execute(select(rules,materials.c.name.label('material_name')).join(materials)).mappings().all(),key=lambda r:(korean_key(r['original']),r['id']))
     return page(req,'rules',ms=ms,rs=rs,original=original,source_unit=source_unit)
 @app.post('/rules',dependencies=[Depends(auth),Depends(csrf)])
 def rule_save(req:Request,original:str=Form(...),material_id:int=Form(...),source_unit:str=Form(''),multiplier:str=Form(...),use:str=Form(...),replace:str=Form('')):
@@ -164,46 +178,21 @@ def prices(req:Request,start:str='',end:str='',mid:int=0,offset:int=0):
         with engine.connect() as c:
             ms=get_materials(c);g=select(records.c.day,records.c.material_id,materials.c.name,materials.c.unit,func.sum(records.c.quantity).label('q'),func.sum(records.c.amount).label('a')).join(materials).where(*cond).group_by(records.c.day,records.c.material_id,materials.c.name,materials.c.unit)
             rs=c.execute(g.order_by(records.c.day.desc(),materials.c.name).offset(offset).limit(100)).mappings().all();n=c.execute(select(func.count()).select_from(g.subquery())).scalar()
-            summaries=c.execute(select(records.c.material_id,materials.c.name,materials.c.unit,func.sum(records.c.quantity).label('q'),func.sum(records.c.amount).label('a')).join(materials).where(*cond).group_by(records.c.material_id,materials.c.name,materials.c.unit).order_by(materials.c.name)).mappings().all()
+            summaries=c.execute(select(records.c.material_id,materials.c.name,materials.c.unit,func.sum(records.c.quantity).label('q'),func.sum(records.c.amount).label('a')).join(materials).where(*cond).group_by(records.c.material_id,materials.c.name,materials.c.unit)).mappings().all()
+            summaries=sorted(summaries,key=lambda r:korean_key(r['name']))
         return page(req,'prices',rs=rs,ms=ms,summaries=summaries,n=n,start=start,end=end,mid=mid,offset=offset)
-    except Exception as e:return err(req,e)
-@app.get('/import',dependencies=[Depends(auth)])
-def import_page(req:Request):
-    with engine.connect() as c:bs=c.execute(select(batches).order_by(batches.c.created_at.desc())).mappings().all()
-    return page(req,'import',bs=bs)
-@app.post('/import',dependencies=[Depends(auth),Depends(csrf)])
-def import_xlsx(req:Request,xlsx:UploadFile=File(...),rule_xlsx:UploadFile|None=File(None),source:str=Form(...),mapping:str=Form(''),rules_on:str=Form(''),mode:str=Form('preview'),confirm:str=Form('')):
-    try:
-        if mode not in ('preview','apply'):raise ValueError('이전 모드 오류')
-        if mode=='apply' and confirm!='yes':raise ValueError('실제 이전 확인 체크 필요')
-        data=xlsx.file.read(20*1024*1024+1)
-        if len(data)>20*1024*1024:raise ValueError('20MB 이하 파일 사용')
-        book=workbook(data)
-        if rule_xlsx and rule_xlsx.filename:
-            if rules_on!='yes':raise ValueError('별도 환산표 사용 시 환산규칙 가져오기 체크 필요')
-            extra=rule_xlsx.file.read(20*1024*1024+1)
-            if len(extra)>20*1024*1024:raise ValueError('별도 환산표 20MB 이하')
-            separate=workbook(extra)
-            if not separate.get('품목환산표'):raise ValueError('별도 파일에 품목환산표 시트가 없습니다.')
-            book['품목환산표']=separate['품목환산표']
-        with engine.connect() as c:
-            tx=c.begin()
-            try:
-                serialize(c);result=import_book(c,book,source,mapping,rules_on=='yes')
-                if mode=='apply':tx.commit()
-                else:tx.rollback()
-            except Exception:tx.rollback();raise
-        return page(req,'import_result',result=result,mode=mode)
     except Exception as e:return err(req,e)
 @app.get('/export.xlsx',dependencies=[Depends(auth)])
 def export(start:str='',end:str='',mid:int=0):
     try:cond=conditions(start,end,mid)
     except ValueError as e:raise HTTPException(400,str(e))
     w=Workbook(write_only=True);s=w.create_sheet('매입기록');s.append(['매입일','원물번호','상품명','기존품명','매입량','매입총액','단가(기존값)','계산단가','기준단위(참고)'])
+    def won_cell(v):
+        cell=WriteOnlyCell(s,value=v);cell.number_format='#,##0"원"';return cell
     def safe(v):return "'"+v if isinstance(v,str) and v.startswith(('=','+','-','@')) else v
     with engine.connect() as c:
         for r in c.execute(select(records,materials.c.name,materials.c.unit).join(materials).where(*cond).order_by(records.c.day,records.c.id)).mappings():
-            s.append([str(r['day']),code(r['material_id']),safe(r['name']),safe(r['original_name']),r['quantity'],r['amount'],r['original_price'],r['amount']/r['quantity'] if r['quantity'] else None,safe(r['unit'])])
+            s.append([str(r['day']),code(r['material_id']),safe(r['name']),safe(r['original_name']),r['quantity'],won_cell(r['amount']),won_cell(r['original_price']),won_cell(r['amount']/r['quantity'] if r['quantity'] else None),safe(r['unit'])])
     b=io.BytesIO();w.save(b);b.seek(0);return StreamingResponse(b,media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',headers={'Content-Disposition':'attachment; filename="purchase-records.xlsx"'})
 @app.get('/backup',dependencies=[Depends(auth)])
 def backup(req:Request):return page(req,'backup')

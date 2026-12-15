@@ -1,4 +1,4 @@
-# 채소팜 매입관리 v1.0
+# 채소팜 매입관리 v1.1
 
 독립형 FastAPI + PostgreSQL 프로그램. 기존 채소팜 서비스/재고 구글시트에는 쓰기 작업을 하지 않습니다. 기존 ZIP의 마켓봄 HTML `input[name=statement]` JSON 형식, 정확 일치 품목환산, 원본 단위 및 배수 규칙을 참고하여 구현했습니다. Python 3.12, SQLAlchemy, psycopg.
 
@@ -8,20 +8,17 @@
 2. Render Dashboard → New → Postgres. 이름 `chaesofarm-db`, Database `chaesofarm`, Region은 기존 채소팜 서비스와 같은 곳. 유료 0.1c-256mb, 1GB로 시작. 무료 Postgres는 사용하지 마세요. 외부 연결 IP 허용 목록을 비워 내부 연결만 사용합니다. 생성 후 Connect → Internal Database URL 복사.
 3. Render Dashboard → New → Web Service. GitHub 새 저장소 선택. Name `chaesofarm-purchase`, Region DB와 동일, Runtime Python, Starter, Build `pip install -r requirements.txt`, Start `uvicorn app.main:app --host 0.0.0.0 --port $PORT`, Health Check `/health`. Root Directory는 비웁니다.
 4. Environment Variables: DATABASE_URL (복사한 Internal Database URL), APP_USERNAME (예: admin), APP_PASSWORD (본인이 정한 12자 이상 강력한 영문/숫자/기호 비밀번호), APP_SECRET (비밀번호와 다른 긴 임의 문자열 권장), PYTHON_VERSION (3.12.10). LOCAL_TEST는 등록하지 마세요. 배포 후 onrender.com 주소에서 로그인. 첫 시작 때 `purchase_` 접두사 테이블을 생성합니다. 이미 존재하는 다른 프로그램 테이블은 변경하지 않습니다.
-5. GitHub Actions 탭의 테스트 결과와 Render 로그를 확인. 먼저 시험용 DB 또는 과거 데이터 없는 상태에서 검증. 실제 데이터 이전 전 아래 절차를 따릅니다.
+5. GitHub Actions 탭의 테스트 결과와 Render 로그를 확인. 먼저 시험용 DB 또는 과거 데이터 없는 상태에서 검증. 기존 운영 DB에는 변경 없이 재배포합니다.
 
 `render.yaml`은 위 수동 생성 대신 Blueprint 자동 생성에 사용할 수 있습니다. 두 방식을 동시에 사용하지 마세요. 기본 region은 singapore로 지정되어 있으므로 실제 기존 지역이 다르면 두 region을 함께 수정 후 생성합니다. APP_PASSWORD만 직접 입력합니다. 현재 storage autoscaling은 비용 통제를 위해 OFF; 사용량을 확인해 Plan에서 켤 수 있습니다.
 
 공식 안내: https://render.com/docs/deploy-fastapi / https://render.com/docs/postgresql-creating-connecting / https://render.com/docs/postgresql-backups
 
-## 데이터 이전 (한 연도씩)
+## v1.1 업데이트
 
-- 기존 매입 입력 중단 시점을 정하고 기존 자료 최종본을 백업. 기존 구글시트에서 파일 → 다운로드 → Microsoft Excel(.xlsx). 전체 워크북 다운로드 (원물단가표만 복사하지 않기). `매입기록`, `품목환산표`, `전표관리` 시트를 읽습니다. 다른 시트는 참고 원본으로 JSON 감사기록에 저장됩니다. 구글시트 자체 수정 없음.
-- 프로그램 → 기존 데이터 이전. 최신 연도 파일 먼저, 출처에 `2026_매입단가`와 같이 고정된 이름 입력. 별도 최신 품목환산표 파일이 있으면 추가 선택. `기존명=기준명` 형식으로 후보 6개를 제공하지만 직접 확인 후 수정. 특히 서로 다른 원물을 섞지 않기. 실제 네이버 상품별매칭규칙 전체는 이 프로그램에 제공되지 않았습니다. 채소팜의 최종 변환품명을 기준으로 연결표를 확인해 주세요. 원본명 또는 수량배수는 통일하지 않습니다.
-- 시험 이전 → 매입기록 건수, 품명 연결표, 날짜별/원물별 수량·금액 검증 결과, 총금액 확인. DB에 기록하지 않습니다 (Postgres 자동번호 시퀀스는 건너뛸 수 있음). 동일한 파일·출처·옵션으로 실제 이전, 확인 체크. 기존 수량에는 환산수량을 다시 곱하지 않습니다. 기존 단가를 별도 보존하고 계산 단가도 표시합니다.
-- 이전 연도는 `환산표 가져오기` 체크 해제. 기존 DB와 겹치는 날짜 및 전표번호는 차단합니다. 동일 출처 동일 내용은 중복 등록하지 않고, 변경된 파일은 차단합니다. 누락 보완/과거 자료 재이전은 운영 DB에서 임의 삭제하지 말고 별도 검토가 필요합니다.
-- 과거 매입기록은 일별/원물별 집계 형태이므로 개별 원본 전표와 일대일 연결을 복구하지 않습니다. 기존 전표번호는 중복 방지용으로 보존, 옛 전표의 재처리/취소는 지원하지 않습니다. 과거 미등록상품/상품명변경 등은 참고용 스냅샷만 보존합니다. 해당 원본에는 단위 열이 없으므로 단위를 추측하지 않습니다. 원물 기준단위는 확인한 것만 표시용으로 입력하세요.
-- 시험 이전에서 오류가 나면 기존 자료는 그대로입니다. 실제 이전은 한 트랜잭션으로 완료되거나 전체 취소됩니다. 입력 파일에는 유효한 값이 저장되어 있어야 합니다 (수식 캐시 없는 xlsx는 계산값을 저장한 파일로 다시 다운로드).
+기존 매입자료 이전 기능은 삭제되었습니다. 이미 이전한 매입기록, 전표, 원물, 환산규칙, 이전 감사 이력 및 데이터베이스 테이블은 그대로 유지합니다. `/import` GET/POST 경로와 엑셀 이전 처리 코드를 제거했습니다. 새 데이터베이스에서는 원물과 품목환산표를 등록한 후 거래명세서 입력으로 시작합니다. 기존 설치에서는 환경변수와 데이터베이스를 그대로 사용하세요.
+
+원물 검색은 이름 또는 RM 번호를 타이핑하여 선택 목록을 좁힐 수 있습니다. 원물 및 환산표 목록도 검색할 수 있습니다. 금액 화면 표시는 원 단위 반올림으로 변경했으며 저장값과 API/JSON은 변경하지 않습니다. 엑셀은 숫자 값을 유지하면서 원 단위 표시 서식을 적용합니다.
 
 ## 매일 사용
 
