@@ -1,0 +1,32 @@
+# 선택 사항: 신규 Blueprint로 한 번에 생성할 경우에만 사용.
+# 기존 Render 프로그램의 Region이 다르면 두 region 값을 함께 변경하세요.
+services:
+  - type: web
+    name: chaesofarm-purchase
+    runtime: python
+    region: singapore
+    plan: starter
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: chaesofarm-db
+          property: connectionString
+      - key: APP_USERNAME
+        value: admin
+      - key: APP_PASSWORD
+        sync: false
+      - key: APP_SECRET
+        generateValue: true
+      - key: PYTHON_VERSION
+        value: 3.12.10
+databases:
+  - name: chaesofarm-db
+    databaseName: chaesofarm
+    plan: 0.1c-256mb
+    region: singapore
+    diskSizeGB: 1
+    storageAutoscalingEnabled: false
+    ipAllowList: []
