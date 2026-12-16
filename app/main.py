@@ -73,7 +73,7 @@ def err(req,e):
     return page(req,'error',message=msg)
 def go(url):return RedirectResponse(url,303)
 def get_materials(c):return sorted(c.execute(select(materials)).mappings().all(),key=lambda r:(korean_key(r['name']),r['id']))
-def get_lines(c,i):return c.execute(select(lines,materials.c.name.label('current_name')).outerjoin(materials,lines.c.material_id==materials.c.id).where(lines.c.slip_id==i).order_by(lines.c.id)).mappings().all()
+def get_lines(c,i):return c.execute(select(lines,materials.c.name.label('current_name')).outerjoin(materials,lines.c.material_id==materials.c.id).where(lines.c.slip_id==i,visible_line()).order_by(lines.c.id)).mappings().all()
 def chart_groups(rows, single, factor=None, price_unit='', display_factor=None):
     # Group actual purchase days, not fabricated zero-price observations.
     result={}
@@ -106,9 +106,9 @@ def home(req:Request,start:str|None=None,end:str|None=None,mid:int=0,offset:int=
             price_unit=(selected['cost_unit'] or selected['unit']) if selected else ''
             display_unit=(selected['display_unit'] or selected['unit']) if selected else ''
             df=selected['display_factor'] if selected else None
-            total=c.execute(select(func.sum(records.c.amount)).where(records.c.day==today)).scalar() or 0
-            month=c.execute(select(func.sum(records.c.amount)).where(records.c.day>=today.replace(day=1),records.c.day<=today)).scalar() or 0
-            count=len(ms);pending=c.execute(select(func.count()).select_from(lines.join(slips)).where(slips.c.cancelled==False,lines.c.status.not_in(['입력완료','미사용제외']))).scalar()
+            total=c.execute(select(func.sum(records.c.amount)).where(records.c.day==today,visible_record())).scalar() or 0
+            month=c.execute(select(func.sum(records.c.amount)).where(records.c.day>=today.replace(day=1),records.c.day<=today,visible_record())).scalar() or 0
+            count=len(ms);pending=c.execute(select(func.count()).select_from(lines.join(slips)).where(slips.c.cancelled==False,visible_line(),lines.c.status.not_in(['입력완료','미사용제외','음수제외']))).scalar()
             summaries=c.execute(select(records.c.material_id,materials.c.name,materials.c.unit,materials.c.cost_unit,materials.c.cost_factor,materials.c.display_unit,materials.c.display_factor,func.sum(records.c.quantity).label('q'),func.sum(records.c.amount).label('a'),*display_aggregates()).select_from(record_source()).where(*cond).group_by(records.c.material_id,materials.c.name,materials.c.unit,materials.c.cost_unit,materials.c.cost_factor,materials.c.display_unit,materials.c.display_factor)).mappings().all()
             summaries=sorted((dict(r,display_q=grouped_display_qty(r,r['display_factor'])) for r in summaries),key=lambda r:korean_key(r['name']))
             amount=sum((r['a'] for r in summaries),Decimal(0))
@@ -177,8 +177,13 @@ def upload(req:Request,url:str=Form(''),html:UploadFile|None=File(None)):
 def slip_page(req:Request,offset:int=0):
     offset=max(0,offset)
     with engine.connect() as c:
-        ss=c.execute(select(slips).order_by(slips.c.day.desc(),slips.c.id.desc()).offset(offset).limit(100)).mappings().all()
-        stats={r[0]:r[1] for r in c.execute(select(lines.c.slip_id,func.count()).where(lines.c.slip_id.in_([x['id'] for x in ss]),lines.c.status.not_in(['입력완료','미사용제외'])).group_by(lines.c.slip_id))}
+        has_lines=select(lines.c.id).where(lines.c.slip_id==slips.c.id).exists()
+        has_visible=select(lines.c.id).where(lines.c.slip_id==slips.c.id,visible_line()).exists()
+        ss=c.execute(select(slips).where(or_(slips.c.legacy==True,~has_lines,has_visible)).order_by(slips.c.day.desc(),slips.c.id.desc()).offset(offset).limit(100)).mappings().all()
+        stats={r[0]:r[1] for r in c.execute(select(lines.c.slip_id,func.count()).where(lines.c.slip_id.in_([x['id'] for x in ss]),visible_line(),lines.c.status.not_in(['입력완료','미사용제외','음수제외'])).group_by(lines.c.slip_id))}
+        # Preserve the source total in DB; visible totals exclude negative lines.
+        adjusted={r[0]:r[1] for r in c.execute(select(lines.c.slip_id,func.sum(case((visible_line(),lines.c.amount),else_=0))).where(lines.c.slip_id.in_([x['id'] for x in ss])).group_by(lines.c.slip_id).having(func.sum(case((visible_line(),0),else_=1))>0))}
+        ss=[dict(x,shown_total=adjusted.get(x['id'],x['total'])) for x in ss]
     return page(req,'slips',ss=ss,stats=stats,offset=offset)
 @app.get('/slips/{i}',dependencies=[Depends(auth)])
 def slip_detail(req:Request,i:int,duplicate:int=0):
@@ -186,12 +191,13 @@ def slip_detail(req:Request,i:int,duplicate:int=0):
         s=c.execute(select(slips).where(slips.c.id==i)).mappings().first()
         if not s:raise HTTPException(404)
         ls=get_lines(c,i);preview={}
+        hidden=c.execute(select(lines.c.id).where(lines.c.slip_id==i,~visible_line()).limit(1)).first() is not None
         for r in ls:
             if r['status'] not in ('입력완료','미사용제외'):
                 try:preview[r['id']]=resolve(c,r)
                 except ValueError:preview[r['id']]={'status':'환산 확인 필요'}
         total=sum((r['amount'] for r in ls),Decimal(0));applied=sum((r['amount'] for r in ls if r['status']=='입력완료'),Decimal(0))
-    return page(req,'slip',s=s,ls=ls,preview=preview,duplicate=duplicate,total=total,applied=applied)
+    return page(req,'slip',s=s,ls=ls,preview=preview,duplicate=duplicate,total=total,applied=applied,shown_total=total if hidden else s['total'],check_total=not hidden)
 @app.post('/slips/{i}/process',dependencies=[Depends(auth),Depends(csrf)])
 def slip_process(req:Request,i:int,mode:str=Form('pending'),confirm:str=Form('')):
     try:
@@ -222,7 +228,7 @@ def rule_connection_status(c):
 @app.get('/pending',dependencies=[Depends(auth)])
 def pending(req:Request,applied:int|None=None,excluded:int=0,remaining:int=0):
     with engine.connect() as c:
-        cond=(slips.c.cancelled==False,lines.c.status.not_in(['입력완료','미사용제외']))
+        cond=(slips.c.cancelled==False,visible_line(),lines.c.status.not_in(['입력완료','미사용제외','음수제외']))
         rs=c.execute(select(lines,slips.c.number,slips.c.day).join(slips).where(*cond).order_by(slips.c.day.desc(),lines.c.id.desc()).limit(500)).mappings().all()
         pending_count=c.execute(select(func.count()).select_from(lines.join(slips)).where(*cond)).scalar_one()
         missing,orphan,inactive=rule_connection_status(c)
@@ -234,7 +240,7 @@ def pending_process(req:Request,confirm:str=Form('')):
         with engine.begin() as c:
             serialize(c)
             eligible=lines.join(slips)
-            cond=(slips.c.cancelled==False,slips.c.legacy==False,lines.c.status.not_in(['대기','입력완료','미사용제외']))
+            cond=(slips.c.cancelled==False,slips.c.legacy==False,visible_line(),lines.c.status.not_in(['대기','입력완료','미사용제외','음수제외']))
             ids=[r[0] for r in c.execute(select(lines.c.id).select_from(eligible).where(*cond))]
             slip_ids=c.execute(select(lines.c.slip_id).select_from(eligible).where(*cond).distinct()).scalars().all()
             for i in slip_ids:process(c,i,bulk=True)
@@ -248,7 +254,7 @@ def pending_process(req:Request,confirm:str=Form('')):
         return go(f'/pending?applied={a}&excluded={x}&remaining={r}')
     except Exception as e:return err(req,e)
 def conditions(start,end,mid):
-    cond=[]
+    cond=[visible_record()]
     if start:cond.append(records.c.day>=day(start))
     if end:cond.append(records.c.day<=day(end))
     if start and end and day(start)>day(end):raise ValueError('조회 시작일이 종료일 이후입니다.')

@@ -129,11 +129,20 @@ def parse_html(data):
     for x in obj.get('goods',[]):
         if x.get('row_type')!='goods':continue
         q=number(x.get('quantity'));a=number(x.get('sum_amount'));p=number(x.get('unit_price')) if x.get('unit_price') not in (None,'') else None
-        # Never silently drop returns or invalid rows. Returns need explicit treatment.
+        # Preserve original rows for backup; negative items are excluded from operations.
         rows.append(dict(original=name(x.get('name')),unit=unit(x.get('unit')),quantity=q,amount=a,original_unit_price=p))
     if not rows:raise ValueError('품목 행이 없습니다.')
     t=(obj.get('amount') or {}).get('total');t=number(t) if t not in (None,'') else None
     return n,d,t,rows,obj
+
+def visible_line():
+    return and_(lines.c.quantity>=0,lines.c.amount>=0)
+
+def visible_record():
+    return and_(records.c.quantity>=0,records.c.amount>=0)
+
+def negative_line(r):
+    return r['quantity']<0 or r['amount']<0
 
 def stage(c,data):
     n,d,t,rows,obj=parse_html(data)
@@ -142,15 +151,16 @@ def stage(c,data):
     # Historical daily aggregates lack slip keys; guard against overlapping dates.
     if c.execute(select(records.c.id).where(records.c.day==d,records.c.line_id.is_(None)).limit(1)).first():raise ValueError('해당 날짜에 과거 매입기록이 있습니다. 중복 가능성 때문에 신규 전표 등록을 차단했습니다.')
     i=c.execute(insert(slips).values(number=n,day=d,total=t,raw_json=json.dumps(obj,ensure_ascii=False),legacy=False,cancelled=False).returning(slips.c.id)).scalar_one()
-    c.execute(insert(lines),[dict(r,slip_id=i,status='대기') for r in rows]);log(c,'전표 등록 대기',{'number':n,'rows':len(rows)});return i,True
+    c.execute(insert(lines),[dict(r,slip_id=i,status='음수제외' if negative_line(r) else '대기') for r in rows]);log(c,'전표 등록 대기',{'number':n,'rows':len(rows)});return i,True
 
 def resolve(c,r):
+    if negative_line(r):return {'status':'음수제외'}
     rule=c.execute(select(rules).where(rules.c.name_key==key(r['original']))).mappings().first()
     if rule is None:return {'status':'미등록상품'}
     i=rule['material_id'];n=c.execute(select(materials.c.name).where(materials.c.id==i)).scalar_one();base={'material_id':i,'applied_name':n}
     if not rule['active']:return dict(base,status='미사용제외')
     if rule['unit'] and r['unit'] and rule['unit']!=r['unit']:return dict(base,status='단위 불일치')
-    if r['quantity']<=0 or r['amount']<0:return dict(base,status='반품/수량 확인')
+    if r['quantity']==0:return dict(base,status='반품/수량 확인')
     q=number(r['quantity']*rule['multiplier'],True)
     return dict(base,status='입력완료',converted_quantity=q,applied_multiplier=rule['multiplier'])
 
@@ -164,6 +174,9 @@ def process(c,i,reprocess=False,bulk=False):
     for r in rs:
         # A manual correction belongs to this specific statement line. Keep its
         # record, material mapping and baseline even when global rules change.
+        if negative_line(r):
+            c.execute(update(lines).where(lines.c.id==r['id']).values(status='음수제외'))
+            continue
         if r['manual_quantity'] is not None:continue
         if not reprocess and r['status'] in ('입력완료','미사용제외'):continue
         if bulk and r['status']=='대기':continue

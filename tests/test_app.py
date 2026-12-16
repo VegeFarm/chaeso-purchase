@@ -384,7 +384,10 @@ def test_variable_box_quantity_correction_and_restore():
         api=client.get('/api/v1/daily-prices',params=params).json()[-1]
         assert Decimal(api['quantity'])==18 and Decimal(api['display_quantity'])==3 and Decimal(api['cost_unit_price'])==5000
         rec=BeautifulSoup(client.get('/records',params=params).text,'html.parser')
-        assert '18 단' in rec.select_one('tr.manual-row').get_text() and '3 BOX' in rec.select_one('tr.manual-row').get_text()
+        assert '18 단' in rec.select_one('tr.manual-row').get_text() and '3 박스' in rec.select_one('tr.manual-row').get_text()
+        assert '3 BOX' not in rec.select_one('tr.manual-row').get_text()
+        slip_page=BeautifulSoup(client.get(b).text,'html.parser')
+        assert any([td.get_text(strip=True) for td in tr.find_all('td',recursive=False)][2:4]==['BOX','3'] for tr in slip_page.select('tr'))
         assert '원래값 복원' in rec.text and '직접 수정' in client.get(b).text
         row=list(load_workbook(io.BytesIO(client.get('/export.xlsx',params=params).content)).active.values)[-1]
         assert row[4]==18 and row[5]==90000 and row[7]==5000 and row[14]==3
@@ -509,15 +512,62 @@ def test_v17_record_table_and_portion_detail():
         params={'start':'2041-01-01','end':'2041-01-01','mid':i}
         soup=BeautifulSoup(client.get('/records',params=params).text,'html.parser')
         table=soup.select_one('table')
-        assert [x.get_text(strip=True) for x in table.select('th')]==['매입일','원물번호','품명','기존/원본 품명','전표 원본 수량','매입량','평균단가','총매입금액','수정']
+        assert [x.get_text(strip=True) for x in table.select('th')]==['매입일','원물번호','품명','기존/원본 품명','매입량','평균단가','총매입금액','수정']
         row=table.select('tr')[1]
-        assert [x.get_text(strip=True) for x in row.find_all('td',recursive=False)[5:8]]==['9 kg','1,200원/100g','108,000원']
+        assert len(row.find_all('td',recursive=False))==8
+        assert '전표 원본 수량' not in [x.get_text(strip=True) for x in table.select('th')]
+        assert [x.get_text(strip=True) for x in row.find_all('td',recursive=False)[4:7]]==['9 kg','1,200원/100g','108,000원']
         details=row.select_one('details');assert '90 × 100g' in details.text and not details.has_attr('open')
         assert details.select_one('input[name=actual_quantity]')['value']=='90'
         with engine.connect() as c:
             assert c.execute(select(records.c.quantity,records.c.amount,records.c.original_price).where(records.c.material_id==i)).one()==(90,108000,None)
             assert c.execute(select(lines.c.original_unit_price).where(lines.c.material_id==i)).scalar_one()==12000
+            assert c.execute(select(lines.c.quantity,lines.c.unit).where(lines.c.material_id==i)).one()==(9,'KG')
         row=list(load_workbook(io.BytesIO(client.get('/export.xlsx',params=params).content)).active.values)[1]
         assert row[4:8]==(90,108000,None,1200)
         api=client.get('/api/v1/daily-prices',params=params).json()[0]
         assert Decimal(api['quantity'])==90 and Decimal(api['display_quantity'])==9 and Decimal(api['cost_unit_price'])==1200
+
+
+def test_negative_items_hidden_and_not_applied():
+    from bs4 import BeautifulSoup
+    from openpyxl import load_workbook
+    with TestClient(app) as client:
+        client.auth=('admin','test-password-1234')
+        with engine.begin() as c:
+            mid=add_material(c,'음수테스트정상','BOX')
+            save_rule(c,'음수테스트정상',mid,'BOX',1,True)
+            # Simulate previously stored unprocessed negative row from v1.7.
+            sid=c.execute(insert(slips).values(number='NEG-OLD',day=date(2041,1,1),total=-9000,legacy=False,cancelled=False).returning(slips.c.id)).scalar_one()
+            c.execute(insert(lines).values(slip_id=sid,original='음수과거품목',unit='BOX',quantity=-1,amount=-9000,status='반품/수량 확인'))
+        def row(n,q,a):return dict(row_type='goods',name=n,quantity=q,unit='BOX',unit_price=1000,sum_amount=a)
+        r=client.post('/upload',data={'csrf':TOKEN},files={'html':('a.html',make_html('NEG-MIX','2041-01-02',[row('음수테스트정상',2,2000),row('음수수량품목',-1,-9000),row('음수금액품목',1,-100),row('음수수량양수금액',-2,100)]))})
+        path=r.url.path
+        assert '음수테스트정상' in r.text and '대기 → 입력완료' in r.text
+        for n in ['음수수량품목','음수금액품목','음수수량양수금액','-9,000원']:assert n not in r.text
+        assert '전표 총액 2,000원' in r.text
+        pending=client.get('/pending').text
+        for n in ['음수과거품목','음수수량품목','음수금액품목','음수수량양수금액']:assert n not in pending
+        listing=client.get('/slips').text
+        assert 'NEG-OLD' not in listing and 'NEG-MIX' in listing and '2,000원' in listing
+        for mode in ['pending','all']:
+            r=client.post(path+'/process',data={'csrf':TOKEN,'mode':mode,'confirm':'yes'});assert '입력완료' in r.text
+        client.post('/pending/process',data={'csrf':TOKEN,'confirm':'yes'})
+        r=client.post('/upload',data={'csrf':TOKEN},files={'html':('a.html',make_html('NEG-ONLY','2041-01-03',[row('음수전용품목',-1,-9000)]))})
+        assert '반영할 품목이 없습니다' in r.text and '음수전용품목' not in r.text
+        assert 'NEG-ONLY' not in client.get('/slips').text
+        with engine.connect() as c:
+            sid2=c.execute(select(slips.c.id).where(slips.c.number=='NEG-MIX')).scalar_one()
+            assert c.execute(select(func.count()).select_from(lines).where(lines.c.slip_id==sid2)).scalar_one()==4
+            assert c.execute(select(func.count()).select_from(lines).where(lines.c.slip_id==sid2,lines.c.status=='음수제외')).scalar_one()==3
+            assert c.execute(select(func.sum(records.c.amount)).where(records.c.material_id==mid)).scalar_one()==2000
+        # Existing negative historical records are not deleted, but ordinary queries exclude them.
+        with engine.begin() as c:
+            c.execute(insert(records).values(day=date(2041,1,2),material_id=mid,original_name='음수이전기록',quantity=-1,amount=-9000,source_key='negative-test-legacy'))
+        params={'start':'2041-01-01','end':'2041-01-03','mid':mid}
+        api=client.get('/api/v1/daily-prices',params=params).json()
+        assert len(api)==1 and Decimal(api[0]['amount'])==2000 and Decimal(api[0]['quantity'])==2
+        assert '음수이전기록' not in client.get('/records',params=params).text
+        w=load_workbook(io.BytesIO(client.get('/export.xlsx',params=params).content))
+        assert len(list(w.active.values))==2
+        assert '음수전용품목' in client.get('/backup.json').text
