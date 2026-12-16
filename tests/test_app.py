@@ -344,3 +344,88 @@ def test_v14_migration_preserves_existing_cost_settings(tmp_path,monkeypatch):
         assert (r['id'],r['unit'],r['cost_unit'],r['cost_factor'],r['display_unit'],r['display_factor'])==(266,'BOX','통',12,None,None)
         assert c.execute(select(records.c.quantity,records.c.amount)).one()==(324,130000)
     e.dispose()
+
+
+def test_variable_box_quantity_correction_and_restore():
+    from bs4 import BeautifulSoup
+    from openpyxl import load_workbook
+    with TestClient(app) as client:
+        client.auth=('admin','test-password-1234')
+        with engine.begin() as c:
+            i=add_material(c,'가변검증고수','단',du='박스',df='10')
+            save_rule(c,'가변 고수',i,'BOX',10,True)
+            save_rule(c,'가변 고수(단)',i,'',1,True)
+        def upload(no,d,raw,qty,unit_,amt):
+            rows=[dict(row_type='goods',name=raw,quantity=qty,unit=unit_,unit_price=amt/qty,sum_amount=amt)]
+            r=client.post('/upload',data={'csrf':TOKEN},files={'html':('a.html',make_html(no,d,rows))})
+            path=r.url.path;assert path.startswith('/slips/'),r.text[:500]
+            assert client.post(path+'/process',data={'csrf':TOKEN,'confirm':'yes'}).url.path==path
+            with engine.connect() as c:
+                rid=c.execute(select(records.c.id).select_from(records.join(lines,records.c.line_id==lines.c.id).join(slips,lines.c.slip_id==slips.c.id)).where(slips.c.number==no)).scalar_one()
+            return path,rid
+        a,rid=upload('VARIABLE-10','2039-01-10','가변 고수',3,'BOX',90000)
+        b,rid2=upload('VARIABLE-11','2039-01-11','가변 고수',3,'BOX',90000)
+        params=dict(start='2039-01-10',end='2039-01-11',mid=i)
+        def totals(expected):
+            soup=BeautifulSoup(client.get('/',params=params).text,'html.parser')
+            assert [soup.select_one(f'[data-summary={k}]').get_text(strip=True) for k in ['qty','avg','amount']]==expected
+            return soup
+        totals(['6 박스','3,000원/단','180,000원'])
+        data={'csrf':TOKEN,'actual_quantity':'18',**params}
+        path=f'/records/{rid2}/quantity'
+        assert client.post(path,data=data).url.path=='/records'
+        soup=totals(['6 박스','3,750원/단','180,000원'])
+        chart=json.loads(soup.select_one('#dashboard-chart')['data-chart'])
+        assert Decimal(chart['month'][0]['qty'])==6 and Decimal(chart['month'][0]['avg'])==3750
+        assert '3 박스' in soup.select_one('#dashboard-daily').get_text()
+        rank=BeautifulSoup(client.get('/',params={**params,'mid':0}).text,'html.parser').select_one('#rank-q').get_text()
+        assert '6 박스' in rank
+        api=client.get('/api/v1/daily-prices',params=params).json()[-1]
+        assert Decimal(api['quantity'])==18 and Decimal(api['display_quantity'])==3 and Decimal(api['cost_unit_price'])==5000
+        rec=BeautifulSoup(client.get('/records',params=params).text,'html.parser')
+        assert '18 단' in rec.select_one('tr.manual-row').get_text() and '3 BOX' in rec.select_one('tr.manual-row').get_text()
+        assert '원래값 복원' in rec.text and '직접 수정' in client.get(b).text
+        row=list(load_workbook(io.BytesIO(client.get('/export.xlsx',params=params).content)).active.values)[-1]
+        assert row[4]==18 and row[5]==90000 and row[7]==5000 and row[14]==3
+        # Reprocessing must keep manual overrides and not duplicate the record.
+        client.post(b+'/process',data={'csrf':TOKEN,'confirm':'yes','mode':'all'})
+        totals(['6 박스','3,750원/단','180,000원'])
+        with engine.connect() as c:
+            rr=c.execute(select(records).where(records.c.id==rid2)).mappings().one()
+            ln=c.execute(select(lines).where(lines.c.id==rr['line_id'])).mappings().one()
+            assert rr['quantity']==18 and rr['amount']==90000 and ln['quantity']==3 and ln['converted_quantity']==30 and ln['manual_quantity']==18
+        assert '숫자 범위' in client.post(path,data={**data,'actual_quantity':'0'}).text
+        totals(['6 박스','3,750원/단','180,000원'])
+        client.post(path,data={**data,'mode':'restore'})
+        totals(['6 박스','3,000원/단','180,000원'])
+        # Loose bundles count as box equivalents, not as literal boxes.
+        upload('VARIABLE-12','2039-01-12','가변 고수(단)',5,'단',15000)
+        params['end']='2039-01-12'
+        totals(['6.5 박스','3,000원/단','195,000원'])
+        # Historical data lacks the original packaging, so stays a fixed-factor equivalent.
+        with engine.begin() as c:
+            old=c.execute(insert(records).values(day=date(2039,1,13),material_id=i,original_name='이전',quantity=20,amount=60000,source_key='variable-old').returning(records.c.id)).scalar_one()
+        assert '신규 매입기록만 수정' in client.post(f'/records/{old}/quantity',data=data).text
+        params['end']='2039-01-13'
+        totals(['8.5 박스','3,000원/단','255,000원'])
+
+
+def test_v15_lines_migration(tmp_path,monkeypatch):
+    import app.db as db
+    from sqlalchemy import create_engine,text,inspect
+    e=create_engine('sqlite:///'+str(tmp_path/'v15-lines.sqlite'))
+    # Create the current schema then emulate an older copy without the new column.
+    monkeypatch.setattr(db,'engine',e)
+    db.init()
+    with e.begin() as c:
+        c.execute(text('ALTER TABLE purchase_lines DROP COLUMN manual_quantity'))
+        i=add_material(c,'기존 고수','단')
+        sid=c.execute(insert(slips).values(number='MIGRATION-16',day=date(2039,2,1),legacy=False,cancelled=False).returning(slips.c.id)).scalar_one()
+        lid=c.execute(text("INSERT INTO purchase_lines (slip_id,original,unit,quantity,amount,material_id,converted_quantity,applied_multiplier,status) VALUES (:sid,'고수','BOX',3,90000,:mid,30,10,'입력완료') RETURNING id"),{'sid':sid,'mid':i}).scalar_one()
+        c.execute(insert(records).values(day=date(2039,2,1),material_id=i,original_name='고수',quantity=30,amount=90000,line_id=lid))
+    db.init();db.init()
+    with e.connect() as c:
+        assert 'manual_quantity' in {r['name'] for r in inspect(c).get_columns(lines.name)}
+        assert c.execute(select(lines.c.quantity,lines.c.converted_quantity,lines.c.manual_quantity)).one()==(3,30,None)
+        assert c.execute(select(records.c.quantity,records.c.amount)).one()==(30,90000)
+    e.dispose()

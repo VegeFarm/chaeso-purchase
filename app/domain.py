@@ -1,7 +1,7 @@
 import re, json, unicodedata
 from datetime import date,datetime,timedelta
 from decimal import Decimal,InvalidOperation,ROUND_HALF_UP
-from sqlalchemy import select,insert,update,delete,func,or_
+from sqlalchemy import select,insert,update,delete,func,or_,case,and_
 from bs4 import BeautifulSoup
 from .db import *
 
@@ -70,6 +70,30 @@ def display_units(u,du='',factor=''):
 def display_qty(q,factor=None):
     return q/(factor if factor is not None else Decimal(1)) if q is not None else None
 
+def normalized_unit_sql(col):
+    v=func.lower(func.replace(func.trim(col),' ',''))
+    return case((v=='박스','box'),(v=='pack','팩'),(v=='개','ea'),else_=v)
+
+# The original statement's quantity is authoritative when its unit is the
+# separately configured display unit. Otherwise display an equivalent quantity.
+def original_display_match():
+    return and_(materials.c.display_unit.is_not(None),materials.c.display_unit!='',lines.c.id.is_not(None),lines.c.unit!='',normalized_unit_sql(lines.c.unit)==normalized_unit_sql(materials.c.display_unit))
+
+def record_source():
+    return records.join(materials,records.c.material_id==materials.c.id).outerjoin(lines,records.c.line_id==lines.c.id)
+
+def display_aggregates():
+    match=original_display_match()
+    return (func.sum(case((match,lines.c.quantity),else_=0)).label('raw_display_q'),func.sum(case((match,0),else_=records.c.quantity)).label('fallback_q'))
+
+def grouped_display_qty(r,factor=None):
+    return r['raw_display_q']+display_qty(r['fallback_q'],factor)
+
+def row_display_qty(r):
+    if r.get('display_unit') and r.get('source_unit') and unit(r['display_unit'])==unit(r['source_unit']) and r.get('source_quantity') is not None:
+        return r['source_quantity']
+    return display_qty(r['quantity'],r['display_factor'])
+
 def add_material(c,s,u='',cu='',factor='',du='',df=''):
     s=name(s);i=lookup(c,s)
     if i:return i
@@ -136,8 +160,11 @@ def process(c,i,reprocess=False,bulk=False):
     rs=c.execute(select(lines).where(lines.c.slip_id==i)).mappings().all()
     if reprocess:
         log(c,'전표 재처리 이전',{'slip':s['number'],'lines':[dict(r) for r in rs]})
-        c.execute(delete(records).where(records.c.line_id.in_([r['id'] for r in rs])))
+        c.execute(delete(records).where(records.c.line_id.in_([r['id'] for r in rs if r['manual_quantity'] is None])))
     for r in rs:
+        # A manual correction belongs to this specific statement line. Keep its
+        # record, material mapping and baseline even when global rules change.
+        if r['manual_quantity'] is not None:continue
         if not reprocess and r['status'] in ('입력완료','미사용제외'):continue
         if bulk and r['status']=='대기':continue
         try:out=resolve(c,r)
@@ -157,3 +184,15 @@ def cancel(c,i):
     c.execute(delete(records).where(records.c.line_id.in_([r['id'] for r in rs])))
     c.execute(update(slips).where(slips.c.id==i).values(cancelled=True))
 
+
+
+def correct_record_quantity(c,record_id,actual=None):
+    r=c.execute(select(records).where(records.c.id==record_id)).mappings().first()
+    if not r or r['line_id'] is None:raise ValueError('전표와 연결된 신규 매입기록만 수정할 수 있습니다.')
+    l=c.execute(select(lines,slips.c.cancelled,slips.c.legacy,slips.c.number.label('slip_number')).join(slips).where(lines.c.id==r['line_id'])).mappings().one()
+    if l['cancelled'] or l['legacy'] or l['status']!='입력완료' or l['converted_quantity'] is None:raise ValueError('정상 반영된 전표만 수정할 수 있습니다.')
+    q=number(actual,True) if actual is not None else l['converted_quantity']
+    override=q if actual is not None and q!=l['converted_quantity'] else None
+    c.execute(update(lines).where(lines.c.id==l['id']).values(manual_quantity=override))
+    c.execute(update(records).where(records.c.id==record_id).values(quantity=q))
+    log(c,'매입수량 직접 수정' if override is not None else '매입수량 원래값 복원',{'record_id':record_id,'line_id':l['id'],'slip':l['slip_number'],'before':r['quantity'],'after':q,'baseline':l['converted_quantity'],'original_quantity':l['quantity'],'original_unit':l['unit'],'amount':r['amount']})
