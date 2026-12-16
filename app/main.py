@@ -1,6 +1,6 @@
 import os,hmac,hashlib,secrets,json,io,logging
 from contextlib import asynccontextmanager
-from datetime import datetime,date
+from datetime import datetime,date,timedelta
 from zoneinfo import ZoneInfo
 from fastapi import FastAPI,Request,Depends,HTTPException,Form,UploadFile,File
 from fastapi.security import HTTPBasic,HTTPBasicCredentials
@@ -65,14 +65,34 @@ def go(url):return RedirectResponse(url,303)
 def get_materials(c):return sorted(c.execute(select(materials)).mappings().all(),key=lambda r:(korean_key(r['name']),r['id']))
 def get_lines(c,i):return c.execute(select(lines,materials.c.name.label('current_name')).outerjoin(materials,lines.c.material_id==materials.c.id).where(lines.c.slip_id==i).order_by(lines.c.id)).mappings().all()
 @app.get('/',dependencies=[Depends(auth)])
-def home(req:Request):
+def home(req:Request,start:str|None=None,end:str|None=None,mid:int=0,offset:int=0,period:str=""):
     today=datetime.now(ZoneInfo('Asia/Seoul')).date()
-    with engine.connect() as c:
-        total=c.execute(select(func.sum(records.c.amount)).where(records.c.day==today)).scalar() or 0
-        month=c.execute(select(func.sum(records.c.amount)).where(records.c.day>=today.replace(day=1),records.c.day<=today)).scalar() or 0
-        count=c.execute(select(func.count()).select_from(materials)).scalar();pending=c.execute(select(func.count()).select_from(lines.join(slips)).where(slips.c.cancelled==False,lines.c.status.not_in(['입력완료','미사용제외']))).scalar()
-        recent=c.execute(select(records.c.day,func.sum(records.c.amount).label('amount')).group_by(records.c.day).order_by(records.c.day.desc()).limit(10)).mappings().all()
-    return page(req,'home',today=today,total=total,month=month,count=count,pending=pending,recent=recent)
+    # No query: today. Explicit empty dates: unbounded period.
+    preset_dates={"today":today,"7d":today-timedelta(days=6),"30d":today-timedelta(days=29),"month":today.replace(day=1)}
+    if period=="all":start=end=""
+    elif period in preset_dates:start=str(preset_dates[period]);end=str(today)
+    elif start is None and end is None:start=end=str(today)
+    start=start or '';end=end or '';offset=max(0,offset)
+    try:
+        cond=conditions(start,end,mid)
+        with engine.connect() as c:
+            ms=get_materials(c)
+            if mid and not any(m['id']==mid for m in ms):raise ValueError('등록된 원물을 선택하세요.')
+            total=c.execute(select(func.sum(records.c.amount)).where(records.c.day==today)).scalar() or 0
+            month=c.execute(select(func.sum(records.c.amount)).where(records.c.day>=today.replace(day=1),records.c.day<=today)).scalar() or 0
+            count=len(ms);pending=c.execute(select(func.count()).select_from(lines.join(slips)).where(slips.c.cancelled==False,lines.c.status.not_in(['입력완료','미사용제외']))).scalar()
+            summaries=c.execute(select(records.c.material_id,materials.c.name,materials.c.unit,func.sum(records.c.quantity).label('q'),func.sum(records.c.amount).label('a')).join(materials).where(*cond).group_by(records.c.material_id,materials.c.name,materials.c.unit)).mappings().all()
+            summaries=sorted(summaries,key=lambda r:korean_key(r['name']))
+            amount=sum((r['a'] for r in summaries),Decimal(0))
+            qty=summaries[0]['q'] if mid and summaries else None
+            avg=amount/qty if qty else None
+            rs=[];n=0
+            if mid:
+                g=select(records.c.day,func.sum(records.c.quantity).label('q'),func.sum(records.c.amount).label('a')).where(*cond).group_by(records.c.day)
+                n=c.execute(select(func.count()).select_from(g.subquery())).scalar()
+                rs=c.execute(g.order_by(records.c.day.desc()).offset(offset).limit(100)).mappings().all()
+        return page(req,'home',today=today,total=total,month=month,count=count,pending=pending,ms=ms,start=start,end=end,mid=mid,offset=offset,n=n,rs=rs,summaries=summaries,amount=amount,qty=qty,avg=avg,selected=next((m for m in ms if m['id']==mid),None))
+    except Exception as e:return err(req,e)
 @app.get('/materials',dependencies=[Depends(auth)])
 def material_page(req:Request):
     with engine.connect() as c:

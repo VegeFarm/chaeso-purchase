@@ -103,3 +103,36 @@ def test_display_and_search():
         assert any(c[6].value is not None and abs(c[6].value-34516.12903226)<1e-7 for c in cells)
         with engine.connect() as c:
             assert c.execute(select(records.c.amount).where(records.c.source_key=='display-test:1')).scalar_one()==Decimal('1000.5')
+
+
+def test_dashboard_period_and_product():
+    from bs4 import BeautifulSoup
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    with TestClient(app) as client:
+        client.auth=('admin','test-password-1234')
+        with engine.begin() as c:
+            b=add_material(c,'대시보드바질','kg');g=add_material(c,'대시보드고수','단')
+            c.execute(insert(records),[dict(day=date(2031,1,d),material_id=i,original_name='검증',quantity=q,amount=a,source_key=f'dash-test:{k}') for k,(d,i,q,a) in enumerate([(1,b,2,2000),(1,b,3,6000),(3,b,5,15000),(4,g,9,9000),(5,b,1,99999)])])
+        def page(params=None):
+            r=client.get('/',params=params);assert r.status_code==200
+            return BeautifulSoup(r.text,'html.parser')
+        def metric(s,key):return s.select_one(f'[data-summary={key}]').get_text(strip=True)
+        s=page({'start':'2031-01-01','end':'2031-01-04','mid':b})
+        assert [metric(s,k) for k in ['avg','qty','amount']]==['2,300원','10 kg','23,000원']
+        assert len(s.select('#dashboard-daily tbody tr'))==2
+        assert s.select_one('#dashboard-daily tbody tr:last-child').get_text(strip=True)=='2031-01-01대시보드바질1,600원5 kg8,000원'
+        assert s.select_one('select[name=mid] option[selected]').get_text()=='대시보드바질'
+        assert all('RM' not in o.get_text() for o in s.select('[data-material-picker] option'))
+        assert '최근 매입일별 금액' not in s.get_text()
+        s=page({'start':'2031-01-01','end':'2031-01-04','mid':0})
+        assert [metric(s,k) for k in ['avg','qty','amount']]==['—','—','32,000원']
+        assert len(s.select('#dashboard-products tbody tr'))==2
+        assert not s.select('#dashboard-daily')
+        s=page({'start':'2031-01-01','end':'2031-01-01','mid':b});assert metric(s,'amount')=='8,000원'
+        s=page({'start':'','end':'','mid':b});assert metric(s,'amount')=='122,999원'
+        s=page({'start':'2031-01-01','end':'2031-01-04','mid':b,'period':'all'});assert metric(s,'amount')=='122,999원'
+        s=page({'start':'2031-02-01','end':'2031-02-02','mid':b});assert metric(s,'amount')=='0원' and '해당 기간 매입기록 없음' in s.get_text()
+        s=page({'start':'2031-02-02','end':'2031-02-01','mid':b});assert '조회 시작일이 종료일 이후' in s.get_text()
+        s=page();today=str(datetime.now(ZoneInfo('Asia/Seoul')).date());assert s.select_one('#dash-start')['value']==today and s.select_one('#dash-end')['value']==today
+        with engine.connect() as c:assert c.execute(select(func.count()).select_from(records).where(records.c.source_key.like('dash-test:%'))).scalar()==5
