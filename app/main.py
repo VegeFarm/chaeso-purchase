@@ -37,6 +37,12 @@ def fmt(x):
         return f'{x:,.8f}'.rstrip('0').rstrip('.')
     return str(x)
 t.env.filters['num']=fmt
+def quantity_label(q,u=''):
+    if q is None:return '—'
+    u=u or ''
+    # A numeric unit such as 100g denotes a count of portions, not a suffix.
+    return fmt(q)+((' × ' if u[0].isdigit() else ' ')+u if u else '')
+t.env.filters['quantity_label']=quantity_label
 def money(x):
     if x is None:return '—'
     return f'{Decimal(str(x)).quantize(Decimal("1"),rounding=ROUND_HALF_UP):,}원'
@@ -146,10 +152,10 @@ def alias_add(req:Request,old_name:str=Form(...),material_id:int=Form(...)):
         return go('/materials')
     except Exception as e:return err(req,e)
 @app.get('/rules',dependencies=[Depends(auth)])
-def rule_page(req:Request,original:str='',source_unit:str=''):
+def rule_page(req:Request,original:str='',source_unit:str='',mid:int=0,repair:int=0):
     with engine.connect() as c:
-        ms=get_materials(c);rs=sorted(c.execute(select(rules,materials.c.name.label('material_name')).join(materials)).mappings().all(),key=lambda r:(korean_key(r['original']),r['id']))
-    return page(req,'rules',ms=ms,rs=rs,original=original,source_unit=source_unit)
+        ms=get_materials(c);rs=sorted(c.execute(select(rules,materials.c.name.label('material_name')).outerjoin(materials)).mappings().all(),key=lambda r:(korean_key(r['original']),r['id']))
+    return page(req,'rules',ms=ms,rs=rs,original=original,source_unit=source_unit,mid=mid,repair=repair)
 @app.post('/rules',dependencies=[Depends(auth),Depends(csrf)])
 def rule_save(req:Request,original:str=Form(...),material_id:int=Form(...),source_unit:str=Form(''),multiplier:str=Form(...),use:str=Form(...),replace:str=Form('')):
     try:
@@ -197,11 +203,30 @@ def slip_process(req:Request,i:int,mode:str=Form('pending'),confirm:str=Form('')
             else:raise ValueError('처리 방식 오류')
         return go(f'/slips/{i}')
     except Exception as e:return err(req,e)
+def rule_connection_status(c):
+    # Match by immutable material_id, never by names. Read-only inspection.
+    ms=get_materials(c)
+    material_ids={m['id'] for m in ms}
+    all_rules=c.execute(select(rules).order_by(rules.c.id)).mappings().all()
+    by_material={}
+    orphan=[]
+    for r in all_rules:
+        if r['material_id'] not in material_ids:
+            orphan.append(r)
+        else:
+            by_material.setdefault(r['material_id'],[]).append(r)
+    missing=[m for m in ms if m['id'] not in by_material]
+    inactive=[dict(m,rule_count=len(by_material[m['id']]),first_rule_id=by_material[m['id']][0]['id']) for m in ms if m['id'] in by_material and not any(r['active'] for r in by_material[m['id']])]
+    return missing,sorted(orphan,key=lambda r:(korean_key(r['original']),r['id'])),inactive
+
 @app.get('/pending',dependencies=[Depends(auth)])
 def pending(req:Request,applied:int|None=None,excluded:int=0,remaining:int=0):
     with engine.connect() as c:
-        rs=c.execute(select(lines,slips.c.number,slips.c.day).join(slips).where(slips.c.cancelled==False,lines.c.status.not_in(['입력완료','미사용제외'])).order_by(slips.c.day.desc()).limit(500)).mappings().all()
-    return page(req,'pending',rs=rs,applied=applied,excluded=excluded,remaining=remaining)
+        cond=(slips.c.cancelled==False,lines.c.status.not_in(['입력완료','미사용제외']))
+        rs=c.execute(select(lines,slips.c.number,slips.c.day).join(slips).where(*cond).order_by(slips.c.day.desc(),lines.c.id.desc()).limit(500)).mappings().all()
+        pending_count=c.execute(select(func.count()).select_from(lines.join(slips)).where(*cond)).scalar_one()
+        missing,orphan,inactive=rule_connection_status(c)
+    return page(req,'pending',rs=rs,applied=applied,excluded=excluded,remaining=remaining,pending_count=pending_count,missing=missing,orphan=orphan,inactive=inactive)
 @app.post('/pending/process',dependencies=[Depends(auth),Depends(csrf)])
 def pending_process(req:Request,confirm:str=Form('')):
     try:

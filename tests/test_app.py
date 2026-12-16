@@ -98,7 +98,8 @@ def test_display_and_search():
         assert 'data-row-search' in r.text
         r=client.get('/materials');assert 'data-row-search' in r.text
         r=client.get('/slips');assert '이전 ·' not in r.text
-        r=client.get('/records');assert '34,516원' in r.text
+        r=client.get('/records');assert '34,516원' not in r.text  # original unit price remains in DB and Excel, not the basic table
+        assert '기존 단가' not in BeautifulSoup(r.text,'html.parser').select_one('table').get_text()
         r=client.get('/export.xlsx');w=load_workbook(io.BytesIO(r.content));cells=list(w.active.iter_rows())[1:]
         assert cells and all(c[5].number_format=='#,##0"원"' for c in cells)
         assert any(c[6].value is not None and abs(c[6].value-34516.12903226)<1e-7 for c in cells)
@@ -308,7 +309,7 @@ def test_record_display_and_cost_units_independent():
         assert '27 BOX' in s.select_one('#dashboard-products').get_text()
         ranks=BeautifulSoup(client.get('/',params={**params,'mid':0}).text,'html.parser').select('#rank-q li')
         assert '표시검증기타' in ranks[0].get_text() and '27 BOX' in ranks[1].get_text()
-        assert '108 통' in client.get('/records',params=params).text and '9 BOX' in client.get('/records',params=params).text
+        assert '108 통' not in client.get('/records',params=params).text and '9 BOX' in client.get('/records',params=params).text  # storage quantity hidden in legacy row
         api=client.get('/api/v1/daily-prices',params=params).json()[0]
         assert Decimal(api['quantity'])==96 and api['record_unit']=='통' and Decimal(api['display_quantity'])==8 and api['display_unit']=='BOX' and Decimal(api['cost_unit_price'])==500
         row=list(load_workbook(io.BytesIO(client.get('/export.xlsx',params=params).content)).active.values)[1]
@@ -429,3 +430,94 @@ def test_v15_lines_migration(tmp_path,monkeypatch):
         assert c.execute(select(lines.c.quantity,lines.c.converted_quantity,lines.c.manual_quantity)).one()==(3,30,None)
         assert c.execute(select(records.c.quantity,records.c.amount)).one()==(30,90000)
     e.dispose()
+
+
+def test_v17_connection_checks_and_registration():
+    from bs4 import BeautifulSoup
+    with TestClient(app) as client:
+        client.auth=('admin','test-password-1234')
+        with engine.begin() as c:
+            missing=add_material(c,'연결검증미등록')
+            inactive_id=add_material(c,'연결검증미사용')
+            active_id=add_material(c,'연결검증정상')
+            save_rule(c,'연결검증 미사용 원본',inactive_id,'BOX',1,False)
+            save_rule(c,'연결검증 정상 원본',active_id,'BOX',1,True)
+            save_rule(c,'연결검증 정상 보조',active_id,'',1,False)
+        def pending_page():
+            return BeautifulSoup(client.get('/pending').text,'html.parser')
+        s=pending_page()
+        assert '연결검증미등록' in s.select_one('#missing-rules').text
+        assert '연결검증미사용' in s.select_one('#inactive-rules').text
+        assert '연결검증정상' not in s.select_one('#missing-rules').text+s.select_one('#inactive-rules').text
+        assert s.select_one('[data-count=orphan-rules]').text=='0건'
+        link=s.select_one(f'#missing-rules a[href="/rules?mid={missing}"]')
+        assert link is not None
+        form=BeautifulSoup(client.get(link['href']).text,'html.parser').select_one('main section form')
+        assert form.select_one('select[name=material_id] option[selected]')['value']==str(missing)
+        assert form.select_one('input[name=original]')['value']==''
+        assert client.post('/rules',data={'csrf':TOKEN,'original':'연결검증 등록 원본','material_id':missing,'multiplier':'1','use':'사용'}).url.path=='/rules'
+        assert '연결검증미등록' not in pending_page().select_one('#missing-rules').text
+        r=client.post('/rules',data={'csrf':TOKEN,'original':'연결검증 미사용 원본','material_id':inactive_id,'source_unit':'BOX','multiplier':'1','use':'사용','replace':'yes'})
+        assert r.url.path=='/rules'
+        assert '연결검증미사용' not in pending_page().select_one('#inactive-rules').text
+        for path in ['/materials','/rules']:
+            assert BeautifulSoup(client.get(path).text,'html.parser').select_one('#connection-summary') is None
+        with engine.connect() as c:
+            assert c.execute(select(rules.c.multiplier).where(rules.c.material_id==missing)).scalar_one()==1
+
+
+def test_v17_orphan_detection_and_repair_link(tmp_path,monkeypatch):
+    import app.main as main
+    from sqlalchemy import create_engine
+    from bs4 import BeautifulSoup
+    # Simulated damaged old database, without FK enforcement. Normal production FKs prevent this state.
+    e=create_engine('sqlite:///'+str(tmp_path/'orphan.sqlite'))
+    m.create_all(e)
+    with e.begin() as c:
+        good=add_material(c,'연결복구원물')
+        rid=c.execute(insert(rules).values(original='연결끊긴규칙',name_key='연결끊긴규칙',material_id=99999,unit='BOX',multiplier=12,active=True).returning(rules.c.id)).scalar_one()
+        missing,orphan,inactive=main.rule_connection_status(c)
+        assert [x['id'] for x in orphan]==[rid] and [x['id'] for x in missing]==[good] and not inactive
+    with TestClient(app) as client:
+        client.auth=('admin','test-password-1234')
+        monkeypatch.setattr(main,'engine',e)
+        s=BeautifulSoup(client.get('/pending').text,'html.parser')
+        assert s.select_one('[data-count=orphan-rules]').text=='1건'
+        link=s.select_one('#orphan-rules a')['href']
+        row=BeautifulSoup(client.get(link).text,'html.parser').select_one(f'#rule-{rid}')
+        assert row.select_one('details[open]') is not None
+        assert row.select_one('input[name=replace]')['value']=='yes'
+        # Repair via the existing rule domain operation (same transaction semantics).
+        with e.begin() as c:save_rule(c,'연결끊긴규칙',good,'BOX',12,True,True)
+        s=BeautifulSoup(client.get('/pending').text,'html.parser')
+        assert s.select_one('[data-count=orphan-rules]').text=='0건'
+        assert s.select_one('[data-count=missing-rules]').text=='0건'
+    e.dispose()
+
+
+def test_v17_record_table_and_portion_detail():
+    from bs4 import BeautifulSoup
+    from openpyxl import load_workbook
+    with TestClient(app) as client:
+        client.auth=('admin','test-password-1234')
+        with engine.begin() as c:
+            i=add_material(c,'화면검증타임','100g',du='kg',df='10')
+            save_rule(c,'화면검증 타임',i,'KG',10,True)
+        r=client.post('/upload',data={'csrf':TOKEN},files={'html':('a.html',make_html('DISPLAY-17','2041-01-01',[dict(row_type='goods',name='화면검증 타임',quantity=9,unit='KG',unit_price=12000,sum_amount=108000)]))})
+        assert r.url.path.startswith('/slips/')
+        client.post(r.url.path+'/process',data={'csrf':TOKEN,'confirm':'yes'})
+        params={'start':'2041-01-01','end':'2041-01-01','mid':i}
+        soup=BeautifulSoup(client.get('/records',params=params).text,'html.parser')
+        table=soup.select_one('table')
+        assert [x.get_text(strip=True) for x in table.select('th')]==['매입일','원물번호','품명','기존/원본 품명','전표 원본 수량','매입량','평균단가','총매입금액','수정']
+        row=table.select('tr')[1]
+        assert [x.get_text(strip=True) for x in row.find_all('td',recursive=False)[5:8]]==['9 kg','1,200원/100g','108,000원']
+        details=row.select_one('details');assert '90 × 100g' in details.text and not details.has_attr('open')
+        assert details.select_one('input[name=actual_quantity]')['value']=='90'
+        with engine.connect() as c:
+            assert c.execute(select(records.c.quantity,records.c.amount,records.c.original_price).where(records.c.material_id==i)).one()==(90,108000,None)
+            assert c.execute(select(lines.c.original_unit_price).where(lines.c.material_id==i)).scalar_one()==12000
+        row=list(load_workbook(io.BytesIO(client.get('/export.xlsx',params=params).content)).active.values)[1]
+        assert row[4:8]==(90,108000,None,1200)
+        api=client.get('/api/v1/daily-prices',params=params).json()[0]
+        assert Decimal(api['quantity'])==90 and Decimal(api['display_quantity'])==9 and Decimal(api['cost_unit_price'])==1200
