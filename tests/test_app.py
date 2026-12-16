@@ -27,8 +27,9 @@ def test_full():
         assert client.get('/').status_code==401
         assert client.get('/health').json()=={'ok':True}
         client.auth=('admin','test-password-1234')
-        for path in ['/','/materials','/rules','/upload','/slips','/pending','/records','/prices','/backup']:
+        for path in ['/','/materials','/rules','/upload','/slips','/pending','/records','/backup']:
             r=client.get(path);assert r.status_code==200,(path,r.text)
+        assert client.get('/prices').status_code==404
         assert client.get('/import').status_code==404
         assert client.post('/import',data={'csrf':TOKEN}).status_code==404
         assert '기존 데이터 이전' not in client.get('/').text
@@ -49,7 +50,7 @@ def test_full():
         r=client.post('/upload',data={'csrf':TOKEN},files={'html':('a.html',make_html())});assert '중복 저장하지 않았습니다' in r.text
         r=client.post(f'/materials/{i}',data={'csrf':TOKEN,'material_name':'래디쉬수정','base_unit':''});assert r.status_code==200
         assert '래디쉬수정' in client.get('/records').text
-        for path in ['/','/materials','/rules','/slips','/pending','/records','/prices','/backup','/api/v1/materials','/api/v1/daily-prices?start=2026-01-01&end=2027-12-31','/export.xlsx','/backup.json']:
+        for path in ['/','/materials','/rules','/slips','/pending','/records','/backup','/api/v1/materials','/api/v1/daily-prices?start=2026-01-01&end=2027-12-31','/export.xlsx','/backup.json']:
             r=client.get(path);assert r.status_code==200,(path,r.text[:1000])
         r=client.post(slip_url+'/process',data={'csrf':TOKEN,'mode':'all','confirm':'yes'});assert '전표 상세' in r.text
         r=client.post(slip_url+'/process',data={'csrf':TOKEN,'mode':'cancel','confirm':'yes'});assert '취소됨' in r.text
@@ -84,7 +85,7 @@ def test_display_and_search():
             for n in ['하나','가나','다라','나무']:
                 i=add_material(c,n)
                 save_rule(c,n,i,'',1,n!='하나')
-        for path in ['/records','/prices','/rules','/materials']:
+        for path in ['/records','/rules','/materials']:
             r=client.get(path);assert r.status_code==200
             assert "script-src 'self'" in r.headers['content-security-policy']
             soup=BeautifulSoup(r.text,'html.parser')
@@ -121,7 +122,14 @@ def test_dashboard_period_and_product():
         s=page({'start':'2031-01-01','end':'2031-01-04','mid':b})
         assert [metric(s,k) for k in ['avg','qty','amount']]==['2,300원','10 kg','23,000원']
         assert len(s.select('#dashboard-daily tbody tr'))==2
-        assert s.select_one('#dashboard-daily tbody tr:last-child').get_text(strip=True)=='2031-01-01대시보드바질1,600원5 kg8,000원'
+        chart=json.loads(s.select_one('#dashboard-chart')['data-chart'])
+        assert [r['day'] for r in chart['day']]==['2031-01-01','2031-01-03']
+        assert Decimal(chart['week'][0]['avg'])==2300
+        assert Decimal(chart['month'][0]['qty'])==10
+        assert Decimal(chart['month'][0]['amount'])==23000
+        assert not s.select('#rank-a, #rank-q')
+        assert client.get('/api/v1/daily-prices',params={'start':'2031-01-01','end':'2031-01-04','mid':b}).json()[0]['name']=='대시보드바질' 
+        assert s.select_one('#dashboard-daily tbody tr:last-child').get_text(strip=True)=='2031-01-01대시보드바질5 kg1,600원8,000원'
         assert s.select_one('select[name=mid] option[selected]').get_text()=='대시보드바질'
         assert all('RM' not in o.get_text() for o in s.select('[data-material-picker] option'))
         assert '최근 매입일별 금액' not in s.get_text()
@@ -129,6 +137,16 @@ def test_dashboard_period_and_product():
         assert [metric(s,k) for k in ['avg','qty','amount']]==['—','—','32,000원']
         assert len(s.select('#dashboard-products tbody tr'))==2
         assert not s.select('#dashboard-daily')
+        assert [r.get_text(strip=True) for r in s.select('#rank-a li a')]==['대시보드바질','대시보드고수']
+        assert [r.get_text(strip=True) for r in s.select('#rank-q li a')]==['대시보드바질','대시보드고수']
+        assert s.select_one('#rank-a li a')['href']==f'/?start=2031-01-01&end=2031-01-04&mid={b}'
+        chart=json.loads(s.select_one('#dashboard-chart')['data-chart'])
+        assert [Decimal(r['amount']) for r in chart['day']]==[8000,15000,9000]
+        assert Decimal(chart['month'][0]['amount'])==32000
+        assert all(r['qty'] is None and r['avg'] is None for r in chart['day'])
+        assert not s.select('main a[href="/upload"]') and not s.select('aside a[href="/prices"]')
+        assert s.select_one('aside a[href="/upload"]')
+        assert [r['data-summary'] for r in s.select('[data-summary]')]==['qty','avg','amount']
         s=page({'start':'2031-01-01','end':'2031-01-01','mid':b});assert metric(s,'amount')=='8,000원'
         s=page({'start':'','end':'','mid':b});assert metric(s,'amount')=='122,999원'
         s=page({'start':'2031-01-01','end':'2031-01-04','mid':b,'period':'all'});assert metric(s,'amount')=='122,999원'
@@ -136,3 +154,30 @@ def test_dashboard_period_and_product():
         s=page({'start':'2031-02-02','end':'2031-02-01','mid':b});assert '조회 시작일이 종료일 이후' in s.get_text()
         s=page();today=str(datetime.now(ZoneInfo('Asia/Seoul')).date());assert s.select_one('#dash-start')['value']==today and s.select_one('#dash-end')['value']==today
         with engine.connect() as c:assert c.execute(select(func.count()).select_from(records).where(records.c.source_key.like('dash-test:%'))).scalar()==5
+
+
+def test_rank_limit_and_unpaged_chart():
+    from bs4 import BeautifulSoup
+    from datetime import timedelta
+    with TestClient(app) as client:
+        client.auth=('admin','test-password-1234')
+        start=date(2032,1,1)
+        with engine.begin() as c:
+            ids=[add_material(c,f'순위검증{i:02d}','kg' if i%2 else '') for i in range(12)]
+            c.execute(insert(records),[dict(day=start,material_id=i,original_name='검증',quantity=12-k,amount=100*(k+1),source_key=f'rank:{k}') for k,i in enumerate(ids)])
+            c.execute(insert(records),[dict(day=start+timedelta(days=d),material_id=ids[0],original_name='검증',quantity=1,amount=10,source_key=f'chart:{d}') for d in range(1,106)])
+        params={'start':str(start),'end':str(start)}
+        s=BeautifulSoup(client.get('/',params=params).text,'html.parser')
+        assert len(s.select('#rank-a li a'))==len(s.select('#rank-q li a'))==10
+        assert s.select_one('#rank-a li a').get_text()=='순위검증11'
+        assert s.select_one('#rank-q li a').get_text()=='순위검증00'
+        assert s.select('#rank-q .rank-value')[0].get_text(strip=True)=='12 (단위 미확인)'
+        params.update(end=str(start+timedelta(days=105)),mid=ids[0],offset=100)
+        s=BeautifulSoup(client.get('/',params=params).text,'html.parser')
+        assert len(s.select('#dashboard-daily tbody tr'))==6
+        chart=json.loads(s.select_one('#dashboard-chart')['data-chart'])
+        assert len(chart['day'])==106
+        assert sum(Decimal(r['amount']) for r in chart['month'])==1150
+        assert s.select_one('[data-summary=qty]').get_text(strip=True)=='117'
+        assert s.select_one('[data-summary=amount]').get_text(strip=True)=='1,150원'
+        assert client.get('/static/dashboard.js').status_code==200

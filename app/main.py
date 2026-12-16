@@ -64,6 +64,19 @@ def err(req,e):
 def go(url):return RedirectResponse(url,303)
 def get_materials(c):return sorted(c.execute(select(materials)).mappings().all(),key=lambda r:(korean_key(r['name']),r['id']))
 def get_lines(c,i):return c.execute(select(lines,materials.c.name.label('current_name')).outerjoin(materials,lines.c.material_id==materials.c.id).where(lines.c.slip_id==i).order_by(lines.c.id)).mappings().all()
+def chart_groups(rows, single):
+    # Group actual purchase days, not fabricated zero-price observations.
+    result={}
+    for grain in ('day','week','month'):
+        groups={}
+        for r in rows:
+            d=r['day']
+            key=d if grain=='day' else d-timedelta(days=d.weekday()) if grain=='week' else d.replace(day=1)
+            q,a=groups.get(key,(Decimal(0),Decimal(0)))
+            groups[key]=(q+r['q'] if single else Decimal(0),a+r['a'])
+        result[grain]=[{'day':str(d),'qty':str(q) if single else None,'amount':str(a),'avg':str(a/q) if single and q else None,'qty_label':fmt(q) if single else None,'amount_label':money(a),'avg_label':money(a/q) if single and q else '—'} for d,(q,a) in sorted(groups.items())]
+    return result
+
 @app.get('/',dependencies=[Depends(auth)])
 def home(req:Request,start:str|None=None,end:str|None=None,mid:int=0,offset:int=0,period:str=""):
     today=datetime.now(ZoneInfo('Asia/Seoul')).date()
@@ -86,12 +99,15 @@ def home(req:Request,start:str|None=None,end:str|None=None,mid:int=0,offset:int=
             amount=sum((r['a'] for r in summaries),Decimal(0))
             qty=summaries[0]['q'] if mid and summaries else None
             avg=amount/qty if qty else None
-            rs=[];n=0
-            if mid:
-                g=select(records.c.day,func.sum(records.c.quantity).label('q'),func.sum(records.c.amount).label('a')).where(*cond).group_by(records.c.day)
-                n=c.execute(select(func.count()).select_from(g.subquery())).scalar()
-                rs=c.execute(g.order_by(records.c.day.desc()).offset(offset).limit(100)).mappings().all()
-        return page(req,'home',today=today,total=total,month=month,count=count,pending=pending,ms=ms,start=start,end=end,mid=mid,offset=offset,n=n,rs=rs,summaries=summaries,amount=amount,qty=qty,avg=avg,selected=next((m for m in ms if m['id']==mid),None))
+            g=select(records.c.day,func.sum(records.c.amount).label('a'))
+            if mid:g=g.add_columns(func.sum(records.c.quantity).label('q'))
+            daily=c.execute(g.where(*cond).group_by(records.c.day).order_by(records.c.day)).mappings().all()
+            n=len(daily) if mid else 0
+            rs=list(reversed(daily))[offset:offset+100] if mid else []
+            chart=chart_groups(daily,bool(mid))
+            amount_top=sorted(summaries,key=lambda r:(-r['a'],korean_key(r['name']),r['material_id']))[:10]
+            qty_top=sorted(summaries,key=lambda r:(-r['q'],korean_key(r['name']),r['material_id']))[:10]
+        return page(req,'home',today=today,total=total,month=month,count=count,pending=pending,ms=ms,start=start,end=end,mid=mid,offset=offset,n=n,rs=rs,summaries=summaries,amount=amount,qty=qty,avg=avg,selected=next((m for m in ms if m['id']==mid),None),chart=chart,amount_top=amount_top,qty_top=qty_top)
     except Exception as e:return err(req,e)
 @app.get('/materials',dependencies=[Depends(auth)])
 def material_page(req:Request):
@@ -190,17 +206,6 @@ def record_page(req:Request,start:str='',end:str='',mid:int=0,offset:int=0):
         with engine.connect() as c:
             ms=get_materials(c);rs=c.execute(select(records,materials.c.name,materials.c.unit).join(materials).where(*cond).order_by(records.c.day.desc(),records.c.id.desc()).offset(offset).limit(100)).mappings().all();n=c.execute(select(func.count()).select_from(records).where(*cond)).scalar()
         return page(req,'records',rs=rs,ms=ms,n=n,start=start,end=end,mid=mid,offset=offset)
-    except Exception as e:return err(req,e)
-@app.get('/prices',dependencies=[Depends(auth)])
-def prices(req:Request,start:str='',end:str='',mid:int=0,offset:int=0):
-    try:
-        cond=conditions(start,end,mid);offset=max(0,offset)
-        with engine.connect() as c:
-            ms=get_materials(c);g=select(records.c.day,records.c.material_id,materials.c.name,materials.c.unit,func.sum(records.c.quantity).label('q'),func.sum(records.c.amount).label('a')).join(materials).where(*cond).group_by(records.c.day,records.c.material_id,materials.c.name,materials.c.unit)
-            rs=c.execute(g.order_by(records.c.day.desc(),materials.c.name).offset(offset).limit(100)).mappings().all();n=c.execute(select(func.count()).select_from(g.subquery())).scalar()
-            summaries=c.execute(select(records.c.material_id,materials.c.name,materials.c.unit,func.sum(records.c.quantity).label('q'),func.sum(records.c.amount).label('a')).join(materials).where(*cond).group_by(records.c.material_id,materials.c.name,materials.c.unit)).mappings().all()
-            summaries=sorted(summaries,key=lambda r:korean_key(r['name']))
-        return page(req,'prices',rs=rs,ms=ms,summaries=summaries,n=n,start=start,end=end,mid=mid,offset=offset)
     except Exception as e:return err(req,e)
 @app.get('/export.xlsx',dependencies=[Depends(auth)])
 def export(start:str='',end:str='',mid:int=0):
