@@ -133,7 +133,8 @@ def test_dashboard_period_and_product():
         assert Decimal(chart['month'][0]['amount'])==23000
         assert not s.select('#rank-a, #rank-q')
         assert client.get('/api/v1/daily-prices',params={'start':'2031-01-01','end':'2031-01-04','mid':b}).json()[0]['name']=='대시보드바질' 
-        assert s.select_one('#dashboard-daily tbody tr:last-child').get_text(strip=True)=='2031-01-01대시보드바질5 kg1,600원/kg8,000원'
+        assert [x.get_text(strip=True) for x in s.select('#dashboard-daily tbody tr:last-child td')]==['2031-01-01','5 kg','1,600원/kg','—','1,600원/kg','1,600원/kg','8,000원']
+        assert not s.select('#dashboard-products')
         assert s.select_one('select[name=mid] option[selected]').get_text()=='대시보드바질'
         assert all('RM' not in o.get_text() for o in s.select('[data-material-picker] option'))
         assert '최근 매입일별 금액' not in s.get_text()
@@ -312,7 +313,7 @@ def test_record_display_and_cost_units_independent():
         chart=json.loads(s.select_one('#dashboard-chart')['data-chart'])
         assert Decimal(chart['month'][0]['qty'])==27 and Decimal(chart['month'][0]['avg']).quantize(Decimal('.01'))==Decimal('401.23')
         assert '9 BOX' in s.select_one('#dashboard-daily').get_text()
-        assert '27 BOX' in s.select_one('#dashboard-products').get_text()
+        assert not s.select('#dashboard-products')
         ranks=BeautifulSoup(client.get('/',params={**params,'mid':0}).text,'html.parser').select('#rank-q li')
         assert '표시검증기타' in ranks[0].get_text() and '27 BOX' in ranks[1].get_text()
         assert '108 통' not in client.get('/records',params=params).text and '9 BOX' in client.get('/records',params=params).text  # storage quantity hidden in legacy row
@@ -814,3 +815,35 @@ def test_v195_unified_pending_and_reactivation_empty_table(tmp_path,monkeypatch)
         client.post('/pending/process',data={'csrf':TOKEN,'confirm':'yes'})
         with e.connect() as c:assert c.execute(select(func.count()).select_from(records)).scalar()==2
     e.dispose()
+
+
+def test_dashboard_price_analysis_single_day_and_history():
+    from bs4 import BeautifulSoup
+    with TestClient(app) as client:
+        client.auth=('admin','test-password-1234')
+        with engine.begin() as c:
+            i=add_material(c,'가격분석검증','통',du='BOX',df='10')
+            j=add_material(c,'가격분석다른원물','kg')
+            rows=[(date(2041,1,1),i,10,5000),(date(2041,1,17),i,10,10000),(date(2041,2,4),i,20,40000),(date(2041,2,8),i,10,30000),(date(2041,2,10),i,10,40000),(date(2041,2,10),i,20,80000),(date(2041,2,11),i,1,900000),(date(2041,2,9),i,-10,-10000),(date(2041,2,10),j,1,990000)]
+            c.execute(insert(records),[dict(day=d,material_id=m,original_name='검증',quantity=q,amount=a,source_key=f'analysis196:{k}') for k,(d,m,q,a) in enumerate(rows)])
+        def get(start,end,mid=i):
+            return BeautifulSoup(client.get('/',params=dict(start=start,end=end,mid=mid)).text,'html.parser')
+        def value(s,key):return s.select_one(f'[data-analysis={key}]').get_text(strip=True)
+        s=get('2041-02-10','2041-02-10')
+        assert not s.select('#dashboard-products')
+        assert len(s.select('#dashboard-daily tbody tr'))==1
+        assert [x.get_text(strip=True) for x in s.select('#dashboard-daily tbody td')]==['2041-02-10','3 BOX','4,000원/통','+33.3%','3,167원/통','2,857원/통','120,000원']
+        assert [value(s,k) for k in ['latest','previous','avg7','avg30','low30','high30']]==['4,000원/통','3,000원/통','3,167원/통','2,857원/통','1,000원/통','4,000원/통']
+        assert 'price-up' in s.select_one('[data-analysis=change]')['class']
+        assert len(json.loads(s.select_one('#dashboard-chart')['data-chart'])['day'])==1
+        assert '시작일과 종료일을 모두 비우면' not in s.text and '조회 기간 전체 기준' not in s.text
+        s=get('2041-02-09','2041-02-09')
+        assert s.select_one('[data-summary=qty]').get_text(strip=True)=='0 BOX'
+        assert s.select_one('[data-summary=avg]').get_text(strip=True)=='—'
+        assert value(s,'latest')=='3,000원/통' and value(s,'previous')=='2,000원/통'
+        assert not json.loads(s.select_one('#dashboard-chart')['data-chart'])['day']
+        s=get('2040-01-01','2040-01-01');assert value(s,'latest')=='—' and value(s,'avg30')=='—'
+        s=get('2041-02-10','2041-02-10',0);assert s.select('#dashboard-products') and not s.select('#dashboard-price-analysis')
+        s=get('2041-02-04','2041-02-10');assert len(s.select('#dashboard-daily tbody tr'))==3
+        assert s.select_one('#dashboard-daily tbody tr:last-child td:nth-child(4)').get_text(strip=True)=='+100.0%'
+        with engine.connect() as c:assert c.execute(select(func.count()).select_from(records).where(records.c.source_key.like('analysis196:%'))).scalar()==9

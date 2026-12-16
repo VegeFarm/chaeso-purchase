@@ -1,5 +1,6 @@
 import os,hmac,hashlib,secrets,json,io,logging
 from contextlib import asynccontextmanager
+from bisect import bisect_left, bisect_right
 from datetime import datetime,date,timedelta
 from zoneinfo import ZoneInfo
 from fastapi import FastAPI,Request,Depends,HTTPException,Form,UploadFile,File
@@ -87,6 +88,51 @@ def chart_groups(rows, single, price_unit=''):
         result[grain]=[{'day':str(d),'qty':str(dq) if single else None,'amount':str(a),'avg':str(cost_price(a,q)) if single and q else None,'qty_label':fmt(dq) if single else None,'amount_label':money(a),'avg_label':price_label(cost_price(a,q),price_unit) if single and q else '—'} for d,(q,a,dq) in sorted(groups.items())]
     return result
 
+def purchase_analysis(history, visible_days, anchor):
+    """Weighted calendar-window prices, without looking past each reference day."""
+    dates=[r['day'] for r in history]
+    sums_q=[Decimal(0)]; sums_a=[Decimal(0)]
+    prices=[]; valid_dates=[]; valid_prices=[]
+    for r in history:
+        sums_q.append(sums_q[-1]+r['q']); sums_a.append(sums_a[-1]+r['a'])
+        price=cost_price(r['a'],r['q']); prices.append(price)
+        if price is not None:
+            valid_dates.append(r['day']); valid_prices.append(price)
+    def window(d,n):
+        lo=bisect_left(dates,d-timedelta(days=n-1)); hi=bisect_right(dates,d)
+        return cost_price(sums_a[hi]-sums_a[lo],sums_q[hi]-sums_q[lo])
+    def change(current,previous):
+        return (current-previous)*100/previous if current is not None and previous not in (None,0) else None
+    def prior(d):
+        idx=bisect_left(valid_dates,d)-1
+        return (valid_dates[idx],valid_prices[idx]) if idx>=0 else (None,None)
+    result={}
+    for d in visible_days:
+        idx=bisect_left(dates,d)
+        current=prices[idx] if idx<len(dates) and dates[idx]==d else None
+        prev_day,prev_price=prior(d)
+        result[d]=dict(previous_day=prev_day,previous_price=prev_price,change=change(current,prev_price),avg7=window(d,7),avg30=window(d,30))
+    idx=bisect_right(valid_dates,anchor)-1
+    latest_day=valid_dates[idx] if idx>=0 else None
+    latest_price=valid_prices[idx] if idx>=0 else None
+    previous_day,previous_price=prior(latest_day) if latest_day else (None,None)
+    lo=bisect_left(valid_dates,anchor-timedelta(days=29)); hi=bisect_right(valid_dates,anchor)
+    recent=valid_prices[lo:hi]; avg30=window(anchor,30)
+    summary=dict(anchor=anchor,latest_day=latest_day,latest_price=latest_price,previous_day=previous_day,previous_price=previous_price,change=change(latest_price,previous_price),avg7=window(anchor,7),avg30=avg30,vs30=change(latest_price,avg30),low30=min(recent) if recent else None,high30=max(recent) if recent else None)
+    return result,summary
+
+def percent_label(value):
+    if value is None:return '—'
+    rounded=value.quantize(Decimal('0.1'),rounding=ROUND_HALF_UP)
+    return ('+' if rounded>0 else '')+f'{rounded if rounded else Decimal("0.0"):.1f}%'
+t.env.filters['percent_label']=percent_label
+
+def change_class(value):
+    if value is None:return 'muted'
+    rounded=value.quantize(Decimal('0.1'),rounding=ROUND_HALF_UP)
+    return 'price-up' if rounded>0 else 'price-down' if rounded<0 else ''
+t.env.filters['change_class']=change_class
+
 @app.get('/',dependencies=[Depends(auth)])
 def home(req:Request,start:str|None=None,end:str|None=None,mid:int=0,offset:int=0,period:str=""):
     today=datetime.now(ZoneInfo('Asia/Seoul')).date()
@@ -116,13 +162,19 @@ def home(req:Request,start:str|None=None,end:str|None=None,mid:int=0,offset:int=
             g=select(records.c.day,func.sum(records.c.amount).label('a')).select_from(records)
             if mid:g=g.add_columns(func.sum(records.c.quantity).label('q'),*display_aggregates()).select_from(record_source())
             daily=c.execute(g.where(*cond).group_by(records.c.day).order_by(records.c.day)).mappings().all()
-            if mid:daily=[dict(r,display_q=grouped_display_qty(r,df)) for r in daily]
+            analysis=None
+            if mid:
+                daily=[dict(r,display_q=grouped_display_qty(r,df)) for r in daily]
+                anchor=day(end) if end else max(today,daily[-1]['day']) if daily else today
+                history=c.execute(select(records.c.day,func.sum(records.c.quantity).label('q'),func.sum(records.c.amount).label('a')).where(*conditions('',str(anchor),mid)).group_by(records.c.day).order_by(records.c.day)).mappings().all()
+                detail,analysis=purchase_analysis(history,[r['day'] for r in daily],anchor)
+                daily=[dict(r,**detail[r['day']]) for r in daily]
             n=len(daily) if mid else 0
             rs=list(reversed(daily))[offset:offset+100] if mid else []
             chart=chart_groups(daily,bool(mid),price_unit)
             amount_top=sorted(summaries,key=lambda r:(-r['a'],korean_key(r['name']),r['material_id']))[:10]
             qty_top=sorted(summaries,key=lambda r:(-r['display_q'],korean_key(r['name']),r['material_id']))[:10]
-        return page(req,'home',today=today,total=total,month=month,count=count,pending=pending,ms=ms,start=start,end=end,mid=mid,offset=offset,n=n,rs=rs,summaries=summaries,amount=amount,qty=summaries[0]['display_q'] if mid and summaries else None,avg=avg,selected=selected,price_unit=price_unit,display_unit=display_unit,chart=chart,amount_top=amount_top,qty_top=qty_top)
+        return page(req,'home',today=today,total=total,month=month,count=count,pending=pending,ms=ms,start=start,end=end,mid=mid,offset=offset,n=n,rs=rs,summaries=summaries,amount=amount,qty=(summaries[0]['display_q'] if summaries else Decimal(0)) if mid else None,avg=avg,selected=selected,price_unit=price_unit,display_unit=display_unit,chart=chart,amount_top=amount_top,qty_top=qty_top,analysis=analysis)
     except Exception as e:return err(req,e)
 @app.get('/materials',dependencies=[Depends(auth)])
 def material_page(req:Request):
