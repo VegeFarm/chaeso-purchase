@@ -207,8 +207,8 @@ def test_cost_units_and_historical_view():
         assert Decimal(api['quantity'])==5 and Decimal(api['unit_price'])==30000
         assert Decimal(api['cost_quantity'])==60 and Decimal(api['cost_unit_price'])==2500 and api['cost_unit']=='통'
         w=load_workbook(io.BytesIO(client.get('/export.xlsx',params=params).content));row=list(w.active.values)[1]
-        assert row[4:6]==(5,150000) and row[7:]==(2500,'박스','통',12,60)
-        for changes,msg in [({'cost_factor':''},'환산수량을 입력'),({'base_unit':''},'매입단위를 입력'),({'cost_factor':'0'},'숫자 범위')]:
+        assert row[4:6]==(5,150000) and row[7:12]==(2500,'박스','통',12,60) and row[12:]==('박스',1,5)
+        for changes,msg in [({'cost_factor':''},'환산수량을 입력'),({'base_unit':''},'기록단위를 입력'),({'cost_factor':'0'},'숫자 범위')]:
             r=client.post(f'/materials/{i}',data={**edit,**changes});assert msg in r.text
         with engine.connect() as c:
             assert c.execute(select(materials.c.cost_factor).where(materials.c.id==i)).scalar_one()==12
@@ -283,4 +283,64 @@ def test_additive_migration(tmp_path,monkeypatch):
         r=c.execute(select(materials)).mappings().one()
         assert r['id']==257 and r['unit']=='박스' and r['cost_unit'] is None and r['cost_factor'] is None
         assert c.execute(select(records.c.quantity,records.c.amount)).one()==(3,90000)
+    e.dispose()
+
+
+def test_record_display_and_cost_units_independent():
+    from bs4 import BeautifulSoup
+    from openpyxl import load_workbook
+    with TestClient(app) as client:
+        client.auth=('admin','test-password-1234')
+        with engine.begin() as c:
+            i=add_material(c,'표시검증라디치오','BOX','통','12')
+            j=add_material(c,'표시검증기타','kg')
+            c.execute(insert(records),[dict(day=date(2038,1,d),material_id=i,original_name='과거',quantity=q,amount=a,source_key=f'display-unit:{d}') for d,q,a in [(11,96,48000),(14,120,40000),(15,108,42000)]])
+            c.execute(insert(records).values(day=date(2038,1,15),material_id=j,original_name='기타',quantity=30,amount=20000,source_key='display-unit:other'))
+            save_rule(c,'표시검증라디치오 원본',i,'BOX',12,True)
+        edit={'csrf':TOKEN,'material_name':'표시검증라디치오','base_unit':'통','display_unit':'BOX','display_factor':'12','cost_unit':'','cost_factor':''}
+        assert client.post(f'/materials/{i}',data=edit).url.path=='/materials'
+        params={'start':'2038-01-11','end':'2038-01-15','mid':i}
+        s=BeautifulSoup(client.get('/',params=params).text,'html.parser')
+        assert [s.select_one(f'[data-summary={k}]').get_text(strip=True) for k in ['qty','avg','amount']]==['27 BOX','401원/통','130,000원']
+        chart=json.loads(s.select_one('#dashboard-chart')['data-chart'])
+        assert Decimal(chart['month'][0]['qty'])==27 and Decimal(chart['month'][0]['avg']).quantize(Decimal('.01'))==Decimal('401.23')
+        assert '9 BOX' in s.select_one('#dashboard-daily').get_text()
+        assert '27 BOX' in s.select_one('#dashboard-products').get_text()
+        ranks=BeautifulSoup(client.get('/',params={**params,'mid':0}).text,'html.parser').select('#rank-q li')
+        assert '표시검증기타' in ranks[0].get_text() and '27 BOX' in ranks[1].get_text()
+        assert '108 통' in client.get('/records',params=params).text and '9 BOX' in client.get('/records',params=params).text
+        api=client.get('/api/v1/daily-prices',params=params).json()[0]
+        assert Decimal(api['quantity'])==96 and api['record_unit']=='통' and Decimal(api['display_quantity'])==8 and api['display_unit']=='BOX' and Decimal(api['cost_unit_price'])==500
+        row=list(load_workbook(io.BytesIO(client.get('/export.xlsx',params=params).content)).active.values)[1]
+        assert row[4]==96 and row[7]==500 and row[12:]==('BOX',12,8)
+        for changes,msg in [({'display_factor':''},'표시단위당 수량을 입력'),({'display_factor':'0'},'숫자 범위'),({'base_unit':''},'기록단위를 입력')]:
+            assert msg in client.post(f'/materials/{i}',data={**edit,**changes}).text
+        with engine.connect() as c:
+            assert c.execute(select(func.sum(records.c.quantity),func.sum(records.c.amount)).where(records.c.material_id==i)).one()==(324,130000)
+        data=[{'row_type':'goods','name':'표시검증라디치오 원본','quantity':2,'unit':'BOX','unit_price':6000,'sum_amount':12000}]
+        r=client.post('/upload',data={'csrf':TOKEN},files={'html':('a.html',make_html('DISPLAY-NEW','2038-01-16',data))})
+        client.post(r.url.path+'/process',data={'csrf':TOKEN,'confirm':'yes'})
+        api=client.get('/api/v1/daily-prices',params={**params,'end':'2038-01-16'}).json()[-1]
+        assert Decimal(api['quantity'])==24 and Decimal(api['display_quantity'])==2 and Decimal(api['cost_unit_price'])==500
+        # Clear the optional display settings without changing stored quantities.
+        client.post(f'/materials/{i}',data={**edit,'display_unit':'','display_factor':''})
+        assert '324 통' in client.get('/',params=params).text
+
+
+def test_v14_migration_preserves_existing_cost_settings(tmp_path,monkeypatch):
+    import app.db as db
+    from sqlalchemy import create_engine,text
+    e=create_engine('sqlite:///'+str(tmp_path/'v14.sqlite'))
+    with e.begin() as c:
+        c.execute(text('CREATE TABLE purchase_materials (id INTEGER PRIMARY KEY, name VARCHAR(200) NOT NULL, name_key VARCHAR(200) NOT NULL UNIQUE, unit VARCHAR(50) NOT NULL, cost_unit VARCHAR(50), cost_factor NUMERIC(28,8), created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP)'))
+        c.execute(text("INSERT INTO purchase_materials (id,name,name_key,unit,cost_unit,cost_factor) VALUES (266,'라디치오','라디치오','BOX','통',12)"))
+    monkeypatch.setattr(db,'engine',e)
+    db.init()
+    with e.begin() as c:
+        c.execute(insert(records).values(day=date(2026,12,15),material_id=266,original_name='라디치오',quantity=324,amount=130000,source_key='v14:1'))
+    db.init()
+    with e.connect() as c:
+        r=c.execute(select(materials)).mappings().one()
+        assert (r['id'],r['unit'],r['cost_unit'],r['cost_factor'],r['display_unit'],r['display_factor'])==(266,'BOX','통',12,None,None)
+        assert c.execute(select(records.c.quantity,records.c.amount)).one()==(324,130000)
     e.dispose()

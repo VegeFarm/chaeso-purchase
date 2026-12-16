@@ -45,8 +45,8 @@ def material_units(u='',cu='',factor=''):
         if str(factor or '').strip() and number(factor,True)!=1:
             raise ValueError('같은 단위 또는 단가계산 단위 미입력 시 환산수량은 공란 또는 1이어야 합니다.')
         return u,None,None
-    if not u:raise ValueError('단가계산 단위를 별도로 지정하려면 매입단위를 입력하세요.')
-    if not str(factor or '').strip():raise ValueError('매입단위와 단가계산 단위가 다르면 환산수량을 입력하세요.')
+    if not u:raise ValueError('단가계산 단위를 별도로 지정하려면 기록단위를 입력하세요.')
+    if not str(factor or '').strip():raise ValueError('기록단위와 단가계산 단위가 다르면 환산수량을 입력하세요.')
     return u,cu,number(factor,True)
 
 def cost_qty(q,factor=None):
@@ -56,21 +56,37 @@ def cost_price(a,q,factor=None):
     cq=cost_qty(q,factor)
     return a/cq if cq else None
 
-def add_material(c,s,u='',cu='',factor=''):
+def display_units(u,du='',factor=''):
+    du=str(du or '').strip()
+    if len(du)>50:raise ValueError('표시단위는 50자 이하로 입력하세요.')
+    if not du or unit(du)==unit(u):
+        if str(factor or '').strip() and number(factor,True)!=1:
+            raise ValueError('동일 표시단위 또는 미입력 시 표시단위당 수량은 공란 또는 1이어야 합니다.')
+        return None,None
+    if not u:raise ValueError('표시단위를 별도로 지정하려면 기록단위를 입력하세요.')
+    if not str(factor or '').strip():raise ValueError('표시단위당 수량을 입력하세요.')
+    return du,number(factor,True)
+
+def display_qty(q,factor=None):
+    return q/(factor if factor is not None else Decimal(1)) if q is not None else None
+
+def add_material(c,s,u='',cu='',factor='',du='',df=''):
     s=name(s);i=lookup(c,s)
     if i:return i
     u,cu,factor=material_units(u,cu,factor)
-    i=c.execute(insert(materials).values(name=s,name_key=key(s),unit=u,cost_unit=cu,cost_factor=factor).returning(materials.c.id)).scalar_one()
+    du,df=display_units(u,du,df)
+    i=c.execute(insert(materials).values(name=s,name_key=key(s),unit=u,cost_unit=cu,cost_factor=factor,display_unit=du,display_factor=df).returning(materials.c.id)).scalar_one()
     c.execute(insert(aliases).values(name_key=key(s),name=s,material_id=i));return i
 
 def alias(c,s,i):
     s=name(s);prev=lookup(c,s)
     if prev and prev!=i:raise ValueError(f'다른 원물에 이미 연결됨: {s}')
     if not prev:c.execute(insert(aliases).values(name_key=key(s),name=s,material_id=i))
-def rename(c,i,s,u,cu='',factor=''):
+def rename(c,i,s,u,cu='',factor='',du='',df=''):
     u,cu,factor=material_units(u,cu,factor)
+    du,df=display_units(u,du,df)
     s=name(s);old=c.execute(select(materials).where(materials.c.id==i)).mappings().one()
-    alias(c,s,i);c.execute(update(materials).where(materials.c.id==i).values(name=s,name_key=key(s),unit=u,cost_unit=cu,cost_factor=factor));log(c,'원물명/단위 변경',{'id':code(i),'before':dict(old),'after':s,'unit':u,'cost_unit':cu,'cost_factor':factor})
+    alias(c,s,i);c.execute(update(materials).where(materials.c.id==i).values(name=s,name_key=key(s),unit=u,cost_unit=cu,cost_factor=factor,display_unit=du,display_factor=df));log(c,'원물명/단위 변경',{'id':code(i),'before':dict(old),'after':s,'unit':u,'cost_unit':cu,'cost_factor':factor,'display_unit':du,'display_factor':df})
 
 def save_rule(c,original,i,u,mult,on,replace=False):
     original=name(original);mult=number(mult,True);u=unit(u)
