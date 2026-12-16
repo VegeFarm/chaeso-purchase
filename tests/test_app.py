@@ -711,6 +711,8 @@ def test_v192_selective_reactivation_and_slip_registration():
         with engine.begin() as c:
             save_rule(c,'재사용아보카도',mid,'BOX',10,True,replace=True)
         sec=section();assert 'REACT-A' in sec.text and 'REACT-B' in sec.text and 'REACT-MISMATCH' in sec.text
+        assert sec.select_one('form button').get_text(strip=True)=='선택 등록'
+        assert sec.select_one('input[name=confirm][required]') is not None
         assert '단위 불일치' in sec.text
         for n in ['REACT-CANCEL','REACT-DRAFT','REACT-NEGATIVE']:assert n not in sec.text
         assert {int(x['value']) for x in sec.select('input[name=line_ids]')}=={aid,bid}
@@ -740,3 +742,22 @@ def test_v192_selective_reactivation_and_slip_registration():
         with engine.begin() as c:save_rule(c,'재사용아보카도',mid,'BOX',10,False,replace=True)
         assert 'REACT-MISMATCH' not in section().text
         assert '등록할 수 없는 품목' in choose([mid_bad]).text
+
+
+def test_v194_pending_labels_order_and_visibility():
+    from bs4 import BeautifulSoup
+    with TestClient(app) as client:
+        client.auth=('admin','test-password-1234')
+        response=client.get('/pending')
+        assert response.status_code==200
+        soup=BeautifulSoup(response.text,'html.parser')
+        expected=[('pending-lines','미등록 품목'),('missing-rules','환산규칙 누락'),('reactivated-lines','사용 전환 품목'),('orphan-rules','연결 오류'),('inactive-rules','미사용 원물')]
+        assert [(a['href'][1:],a.get_text(strip=True)) for a in soup.select('#connection-summary a')]==expected
+        assert [(s['id'],s.h2.get_text(strip=True)) for s in soup.select('main > section[id]')]==expected
+        assert soup.select_one('[data-count=orphan-rules]').get_text(strip=True)=='0건'
+        assert soup.select_one('#orphan-rules').get_text(strip=True).endswith('연결 오류 없음')
+        form=soup.select_one('form[action="/pending/process"]')
+        assert form.button.get_text(strip=True)=='일괄 등록'
+        assert form.select_one('input[name=confirm][required]') is not None
+        assert '등록할 품목을 확인했습니다.' in form.get_text()
+        assert '처음 등록하지 않은 전표' in soup.select_one('#pending-lines').get_text()
