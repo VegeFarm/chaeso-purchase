@@ -52,7 +52,7 @@ def test_full():
         assert '래디쉬수정' in client.get('/records').text
         for path in ['/','/materials','/rules','/slips','/pending','/records','/backup','/api/v1/materials','/api/v1/daily-prices?start=2026-01-01&end=2027-12-31','/export.xlsx','/backup.json']:
             r=client.get(path);assert r.status_code==200,(path,r.text[:1000])
-        r=client.post(slip_url+'/process',data={'csrf':TOKEN,'mode':'all','confirm':'yes'});assert '전표 상세' in r.text
+        r=client.post(slip_url+'/process',data={'csrf':TOKEN,'mode':'all','confirm':'yes'});assert '전체 재처리 기능은 삭제되었습니다' in r.text
         r=client.post(slip_url+'/process',data={'csrf':TOKEN,'mode':'cancel','confirm':'yes'});assert '취소됨' in r.text
         with engine.connect() as c:assert c.execute(select(func.count()).select_from(records)).scalar()==2
         r=client.post('/upload',data={'csrf':TOKEN},files={'html':('a.html',make_html('new','2026-07-01'))});assert '과거 매입기록' in r.text
@@ -187,49 +187,52 @@ def test_rank_limit_and_unpaged_chart():
         assert client.get('/static/dashboard.js').status_code==200
 
 
-def test_cost_units_and_historical_view():
+def test_removed_cost_conversion_uses_record_unit_everywhere():
     from bs4 import BeautifulSoup
     from openpyxl import load_workbook
     with TestClient(app) as client:
         client.auth=('admin','test-password-1234')
         with engine.begin() as c:
-            i=add_material(c,'단가검증라디치오','박스')
-            save_rule(c,'단가검증라디치오 원본',i,'BOX',1,True)
-            c.execute(insert(records),[dict(day=date(2034,1,d),material_id=i,original_name='과거',quantity=q,amount=a,source_key=f'unit-test:{d}') for d,q,a in [(1,5,150000),(2,3,108000),(3,4,96000)]])
-        edit={'csrf':TOKEN,'material_name':'단가검증라디치오','base_unit':'박스','cost_unit':'통','cost_factor':'12'}
-        r=client.post(f'/materials/{i}',data=edit);assert r.url.path=='/materials'
+            i=add_material(c,'단가검증라디치오','통',du='BOX',df='12')
+            # Simulate obsolete configuration from a prior deployment.
+            c.execute(update(materials).where(materials.c.id==i).values(cost_unit='개',cost_factor=2))
+            save_rule(c,'단가검증라디치오 원본',i,'BOX',12,True)
+            c.execute(insert(records),[dict(day=date(2034,1,d),material_id=i,original_name='과거',quantity=q,amount=a,source_key=f'unit-test:{d}') for d,q,a in [(1,60,150000),(2,36,108000),(3,48,96000)]])
         params={'start':'2034-01-01','end':'2034-01-03','mid':i}
+        page=BeautifulSoup(client.get('/materials').text,'html.parser')
+        assert not page.select('[name=cost_unit], [name=cost_factor]')
+        assert '단가계산 단위' not in page.text and '단가 환산수량' not in page.text
         s=BeautifulSoup(client.get('/',params=params).text,'html.parser')
-        assert [s.select_one(f'[data-summary={k}]').get_text(strip=True) for k in ['qty','avg','amount']]==['12 박스','2,458원/통','354,000원']
+        assert [s.select_one(f'[data-summary={k}]').get_text(strip=True) for k in ['qty','avg','amount']]==['12 BOX','2,458원/통','354,000원']
         chart=json.loads(s.select_one('#dashboard-chart')['data-chart'])
+        for grain in ('day','week','month'):
+            assert all(x['avg_label'].endswith('/통') for x in chart[grain])
         assert Decimal(chart['day'][0]['avg'])==2500 and Decimal(chart['month'][0]['qty'])==12
         assert Decimal(chart['month'][0]['avg']).quantize(Decimal('.01'))==Decimal('2458.33')
         s=BeautifulSoup(client.get('/',params={**params,'mid':0}).text,'html.parser')
-        assert '12 박스' in s.select_one('#rank-q').get_text() and '2,458원/통' in s.select_one('#dashboard-products').get_text()
+        assert '12 BOX' in s.select_one('#rank-q').get_text() and '2,458원/통' in s.select_one('#dashboard-products').get_text()
         assert '2,500원/통' in client.get('/records',params=params).text
         api=client.get('/api/v1/daily-prices',params=params).json()[0]
-        assert Decimal(api['quantity'])==5 and Decimal(api['unit_price'])==30000
-        assert Decimal(api['cost_quantity'])==60 and Decimal(api['cost_unit_price'])==2500 and api['cost_unit']=='통'
-        w=load_workbook(io.BytesIO(client.get('/export.xlsx',params=params).content));row=list(w.active.values)[1]
-        assert row[4:6]==(5,150000) and row[7:12]==(2500,'박스','통',12,60) and row[12:]==('박스',1,5)
-        for changes,msg in [({'cost_factor':''},'환산수량을 입력'),({'base_unit':''},'기록단위를 입력'),({'cost_factor':'0'},'숫자 범위')]:
-            r=client.post(f'/materials/{i}',data={**edit,**changes});assert msg in r.text
+        assert Decimal(api['quantity'])==60 and Decimal(api['unit_price'])==2500
+        assert Decimal(api['cost_quantity'])==60 and Decimal(api['cost_unit_price'])==2500 and api['cost_unit']=='통' and api['cost_factor']=='1'
+        api_material=next(r for r in client.get('/api/v1/materials').json() if r['id']==code(i))
+        assert api_material['cost_unit']=='통' and api_material['cost_factor']=='1'
+        w=load_workbook(io.BytesIO(client.get('/export.xlsx',params=params).content));header,row,*_=list(w.active.values)
+        assert '단가계산 단위' not in header and '단가 환산수량' not in header
+        assert row[4:6]==(60,150000) and row[7:]==(2500,'통','BOX',12,5)
+        # Old form fields cannot change the new calculation; obsolete values remain in the backup only.
+        edit={'csrf':TOKEN,'material_name':'단가검증라디치오','base_unit':'통','display_unit':'BOX','display_factor':'12','cost_unit':'g','cost_factor':'100'}
+        assert client.post(f'/materials/{i}',data=edit).url.path=='/materials'
         with engine.connect() as c:
-            assert c.execute(select(materials.c.cost_factor).where(materials.c.id==i)).scalar_one()==12
-            assert c.execute(select(func.sum(records.c.quantity),func.sum(records.c.amount)).where(records.c.material_id==i)).one()==(12,354000)
-        # Different original unit and purchase display unit: rule handles conversion, factor handles price only.
+            assert c.execute(select(materials.c.cost_unit,materials.c.cost_factor).where(materials.c.id==i)).one()==('개',2)
+            assert c.execute(select(func.sum(records.c.quantity),func.sum(records.c.amount)).where(records.c.material_id==i)).one()==(144,354000)
         data=[{'row_type':'goods','name':'단가검증라디치오 원본','quantity':2,'unit':'BOX','unit_price':24000,'sum_amount':48000}]
         r=client.post('/upload',data={'csrf':TOKEN},files={'html':('a.html',make_html('UNIT-NEW','2034-01-04',data))})
         client.post(r.url.path+'/process',data={'csrf':TOKEN,'confirm':'yes'})
         api=client.get('/api/v1/daily-prices',params={**params,'end':'2034-01-04'}).json()[-1]
-        assert Decimal(api['quantity'])==2 and Decimal(api['cost_quantity'])==24 and Decimal(api['cost_unit_price'])==2000
-        # Clearing optional settings restores original unit price, not an error or data mutation.
-        client.post(f'/materials/{i}',data={**edit,'cost_unit':'','cost_factor':''})
-        assert '29,500원/박스' in client.get('/',params=params).text
-        client.post(f'/materials/{i}',data={**edit,'base_unit':'','cost_unit':'','cost_factor':''})
-        assert '29,500원' in client.get('/',params=params).text
-        assert material_units('kg','KG','1')==('kg',None,None)
-        assert material_units('','','')==('',None,None)
+        assert Decimal(api['quantity'])==24 and Decimal(api['display_quantity'])==2 and Decimal(api['cost_unit_price'])==2000
+        assert client.post('/materials',data={'csrf':TOKEN,'material_name':'단위없는원물'}).url.path=='/materials'
+        assert material_units('')==''
 
 
 def test_bulk_pending_and_chronological_order():
@@ -296,7 +299,7 @@ def test_record_display_and_cost_units_independent():
     with TestClient(app) as client:
         client.auth=('admin','test-password-1234')
         with engine.begin() as c:
-            i=add_material(c,'표시검증라디치오','BOX','통','12')
+            i=add_material(c,'표시검증라디치오','BOX')
             j=add_material(c,'표시검증기타','kg')
             c.execute(insert(records),[dict(day=date(2038,1,d),material_id=i,original_name='과거',quantity=q,amount=a,source_key=f'display-unit:{d}') for d,q,a in [(11,96,48000),(14,120,40000),(15,108,42000)]])
             c.execute(insert(records).values(day=date(2038,1,15),material_id=j,original_name='기타',quantity=30,amount=20000,source_key='display-unit:other'))
@@ -316,7 +319,7 @@ def test_record_display_and_cost_units_independent():
         api=client.get('/api/v1/daily-prices',params=params).json()[0]
         assert Decimal(api['quantity'])==96 and api['record_unit']=='통' and Decimal(api['display_quantity'])==8 and api['display_unit']=='BOX' and Decimal(api['cost_unit_price'])==500
         row=list(load_workbook(io.BytesIO(client.get('/export.xlsx',params=params).content)).active.values)[1]
-        assert row[4]==96 and row[7]==500 and row[12:]==('BOX',12,8)
+        assert row[4]==96 and row[7]==500 and row[9:]==('BOX',12,8)
         for changes,msg in [({'display_factor':''},'표시단위당 수량을 입력'),({'display_factor':'0'},'숫자 범위'),({'base_unit':''},'기록단위를 입력')]:
             assert msg in client.post(f'/materials/{i}',data={**edit,**changes}).text
         with engine.connect() as c:
@@ -393,9 +396,9 @@ def test_variable_box_quantity_correction_and_restore():
         assert any([td.get_text(strip=True) for td in tr.find_all('td',recursive=False)][2:4]==['BOX','3'] for tr in slip_page.select('tr'))
         assert '원래값 복원' in rec.text and '직접 수정' in client.get(b).text
         row=list(load_workbook(io.BytesIO(client.get('/export.xlsx',params=params).content)).active.values)[-1]
-        assert row[4]==18 and row[5]==90000 and row[7]==5000 and row[14]==3
-        # Reprocessing must keep manual overrides and not duplicate the record.
-        client.post(b+'/process',data={'csrf':TOKEN,'confirm':'yes','mode':'all'})
+        assert row[4]==18 and row[5]==90000 and row[7]==5000 and row[11]==3
+        # Repeat registration must keep manual overrides and not duplicate the record.
+        client.post(b+'/process',data={'csrf':TOKEN,'confirm':'yes','mode':'pending'})
         totals(['6 박스','3,750원/단','180,000원'])
         with engine.connect() as c:
             rr=c.execute(select(records).where(records.c.id==rid2)).mappings().one()
@@ -553,7 +556,7 @@ def test_negative_items_hidden_and_not_applied():
         for n in ['음수과거품목','음수수량품목','음수금액품목','음수수량양수금액']:assert n not in pending
         listing=client.get('/slips').text
         assert 'NEG-OLD' not in listing and 'NEG-MIX' in listing and '2,000원' in listing
-        for mode in ['pending','all']:
+        for mode in ['pending','pending']:
             r=client.post(path+'/process',data={'csrf':TOKEN,'mode':mode,'confirm':'yes'});assert '입력완료' in r.text
         client.post('/pending/process',data={'csrf':TOKEN,'confirm':'yes'})
         r=client.post('/upload',data={'csrf':TOKEN},files={'html':('a.html',make_html('NEG-ONLY','2041-01-03',[row('음수전용품목',-1,-9000)]))})
@@ -636,7 +639,7 @@ def test_v19_material_table_and_alias_preservation():
         assert '이전 품명 연결' not in soup.text and '등록된 별칭' not in soup.text
         assert client.post('/aliases',data={'csrf':TOKEN,'old_name':'금지별칭','material_id':mid}).status_code==404
         table=soup.select_one('.materials-table')
-        assert [x.text for x in table.select('thead th')]==['고유번호','원물명','기록단위','매입량 표시단위','표시단위당 수량','단가계산 단위','단가 환산수량','수정']
+        assert [x.text for x in table.select('thead th')]==['고유번호','원물명','기록단위','매입량 표시단위','표시단위당 수량','수정']
         row=table.select_one('tr[data-search-row=표개선원물]')
         assert [x.text for x in row.select('td')[:5]]==[code(mid),'표개선원물','통','BOX','12']
         assert row.select_one('details').get('open') is None
@@ -646,3 +649,94 @@ def test_v19_material_table_and_alias_preservation():
         with engine.connect() as c:
             assert lookup(c,'표개선원물')==lookup(c,'표개선별칭')==lookup(c,'표개선변경')==mid
             assert c.execute(select(rules.c.material_id).where(rules.c.original=='표개선전표')).scalar_one()==mid
+
+
+def test_v191_register_and_past_quantity_correction():
+    from bs4 import BeautifulSoup
+    with TestClient(app) as client:
+        client.auth=('admin','test-password-1234')
+        with engine.begin() as c:
+            mid=add_material(c,'과거수정테스트','단')
+            save_rule(c,'과거수정테스트',mid,'BOX',10,True)
+        rows=[dict(row_type='goods',name='과거수정테스트',quantity=2,unit='BOX',unit_price=30000,sum_amount=60000)]
+        resp=client.post('/upload',data={'csrf':TOKEN},files={'html':('a.html',make_html('V191-PAST','2025-01-01',rows))})
+        path=resp.url.path
+        soup=BeautifulSoup(resp.text,'html.parser')
+        assert soup.select_one('button[name=mode][value=pending]').get_text(strip=True)=='등록'
+        assert soup.select_one('button[name=mode][value=all]') is None
+        assert '확인 체크가 필요합니다' in client.post(path+'/process',data={'csrf':TOKEN,'mode':'pending'}).text
+        client.post(path+'/process',data={'csrf':TOKEN,'mode':'pending','confirm':'yes'})
+        with engine.connect() as c:
+            rid=c.execute(select(records.c.id).where(records.c.material_id==mid)).scalar_one()
+        assert '수량 수정' in client.get('/records',params={'start':'2025-01-01','end':'2025-01-01','mid':mid}).text
+        assert client.post(f'/records/{rid}/quantity',data={'csrf':TOKEN,'actual_quantity':'12'}).url.path=='/records'
+        with engine.begin() as c:
+            save_rule(c,'과거수정테스트',mid,'BOX',6,True,replace=True)
+        assert '전체 재처리 기능은 삭제되었습니다' in client.post(path+'/process',data={'csrf':TOKEN,'mode':'all','confirm':'yes'}).text
+        client.post(path+'/process',data={'csrf':TOKEN,'mode':'pending','confirm':'yes'})
+        with engine.connect() as c:
+            r=c.execute(select(records).where(records.c.material_id==mid)).mappings().one()
+            assert r['quantity']==12 and r['amount']==60000 and r['day']==date(2025,1,1)
+        assert client.post(f'/records/{rid}/quantity',data={'csrf':TOKEN,'mode':'restore'}).url.path=='/records'
+        with engine.connect() as c:
+            assert c.execute(select(records.c.quantity).where(records.c.id==rid)).scalar_one()==20
+
+
+def test_v192_selective_reactivation_and_slip_registration():
+    from bs4 import BeautifulSoup
+    with TestClient(app) as client:
+        client.auth=('admin','test-password-1234')
+        with engine.begin() as c:
+            mid=add_material(c,'재사용아보카도','통',du='BOX',df='10')
+            keep=add_material(c,'재사용기존품목','단')
+            save_rule(c,'재사용아보카도',mid,'BOX',10,False)
+            save_rule(c,'재사용기존품목',keep,'BOX',10,True)
+        def row(n,q=2,u='BOX',a=60000):return dict(row_type='goods',name=n,quantity=q,unit=u,unit_price=30000,sum_amount=a)
+        def upload(no,d,rows):return client.post('/upload',data={'csrf':TOKEN},files={'html':('a.html',make_html(no,d,rows))}).url.path
+        def action(path,mode='pending'):return client.post(path+'/process',data={'csrf':TOKEN,'confirm':'yes','mode':mode})
+        a=upload('REACT-A','2044-01-01',[row('재사용아보카도'),row('재사용기존품목'),row('재사용미등록')]);action(a)
+        b=upload('REACT-B','2044-01-02',[row('재사용아보카도')]);action(b)
+        cancelled=upload('REACT-CANCEL','2044-01-03',[row('재사용아보카도')]);action(cancelled);action(cancelled,'cancel')
+        draft=upload('REACT-DRAFT','2044-01-04',[row('재사용아보카도')])
+        mismatch=upload('REACT-MISMATCH','2044-01-05',[row('재사용아보카도',u='KG')]);action(mismatch)
+        negative=upload('REACT-NEGATIVE','2044-01-06',[row('재사용아보카도',q=-1,a=-30000),row('재사용기존품목')]);action(negative)
+        def line_id(path,n):
+            with engine.connect() as c:return c.execute(select(lines.c.id).where(lines.c.slip_id==int(path.split('/')[-1]),lines.c.original==n)).scalar_one()
+        aid,bid,mid_bad=line_id(a,'재사용아보카도'),line_id(b,'재사용아보카도'),line_id(mismatch,'재사용아보카도')
+        with engine.begin() as c:
+            rid=c.execute(select(records.c.id).where(records.c.line_id==line_id(a,'재사용기존품목'))).scalar_one()
+            correct_record_quantity(c,rid,'12')
+        def section():return BeautifulSoup(client.get('/pending').text,'html.parser').select_one('#reactivated-lines')
+        assert 'REACT-A' not in section().text
+        with engine.begin() as c:
+            save_rule(c,'재사용아보카도',mid,'BOX',10,True,replace=True)
+        sec=section();assert 'REACT-A' in sec.text and 'REACT-B' in sec.text and 'REACT-MISMATCH' in sec.text
+        assert '단위 불일치' in sec.text
+        for n in ['REACT-CANCEL','REACT-DRAFT','REACT-NEGATIVE']:assert n not in sec.text
+        assert {int(x['value']) for x in sec.select('input[name=line_ids]')}=={aid,bid}
+        assert '사용 전환 → 등록 가능' in client.get(a).text
+        # Even when the same slip has an ordinary pending line, bulk must not reactivate.
+        with engine.begin() as c:save_rule(c,'재사용미등록',keep,'BOX',10,True)
+        client.post('/pending/process',data={'csrf':TOKEN,'confirm':'yes'})
+        assert 'REACT-A' in section().text
+        def choose(ids,confirm='yes'):return client.post('/pending/reactivate',data={'csrf':TOKEN,'confirm':confirm,'line_ids':ids})
+        assert '확인 체크가 필요합니다' in choose([aid],'').text
+        assert '등록할 품목을 선택하세요' in choose([]).text
+        assert '등록할 수 없는 품목' in choose([aid,mid_bad]).text
+        assert 'REACT-A' in section().text
+        r=choose([aid]);assert '선택 품목 1건 등록 완료' in r.text
+        assert 'REACT-A' not in section().text and 'REACT-B' in section().text
+        assert '등록할 수 없는 품목' in choose([aid]).text
+        # Reactivate the other record through the existing explicit registration button.
+        assert '입력완료' in action(b).text
+        action(a);action(b)
+        with engine.connect() as c:
+            got=c.execute(select(records).where(records.c.material_id==mid)).mappings().all()
+            assert len(got)==2 and all(x['quantity']==20 and x['amount']==60000 for x in got)
+            assert {x['day'] for x in got}=={date(2044,1,1),date(2044,1,2)}
+            assert c.execute(select(records.c.quantity).where(records.c.id==rid)).scalar_one()==12
+        assert 'REACT-B' not in section().text
+        # A later rule deactivation invalidates a stale selection; leave all rows untouched.
+        with engine.begin() as c:save_rule(c,'재사용아보카도',mid,'BOX',10,False,replace=True)
+        assert 'REACT-MISMATCH' not in section().text
+        assert '등록할 수 없는 품목' in choose([mid_bad]).text

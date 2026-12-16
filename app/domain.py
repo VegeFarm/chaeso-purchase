@@ -38,23 +38,13 @@ def lookup(c,s):
     row=c.execute(select(aliases.c.material_id).where(aliases.c.name_key==key(s))).scalar_one_or_none()
     return row
 
-def material_units(u='',cu='',factor=''):
-    u=str(u or '').strip();cu=str(cu or '').strip()
-    if len(u)>50 or len(cu)>50:raise ValueError('단위는 50자 이하로 입력하세요.')
-    if not cu or unit(cu)==unit(u):
-        if str(factor or '').strip() and number(factor,True)!=1:
-            raise ValueError('같은 단위 또는 단가계산 단위 미입력 시 환산수량은 공란 또는 1이어야 합니다.')
-        return u,None,None
-    if not u:raise ValueError('단가계산 단위를 별도로 지정하려면 기록단위를 입력하세요.')
-    if not str(factor or '').strip():raise ValueError('기록단위와 단가계산 단위가 다르면 환산수량을 입력하세요.')
-    return u,cu,number(factor,True)
+def material_units(u=''):
+    u=str(u or '').strip()
+    if len(u)>50:raise ValueError('단위는 50자 이하로 입력하세요.')
+    return u
 
-def cost_qty(q,factor=None):
-    return q*(factor if factor is not None else Decimal(1)) if q is not None else None
-
-def cost_price(a,q,factor=None):
-    cq=cost_qty(q,factor)
-    return a/cq if cq else None
+def cost_price(a,q):
+    return a/q if q else None
 
 def display_units(u,du='',factor=''):
     du=str(du or '').strip()
@@ -94,23 +84,23 @@ def row_display_qty(r):
         return r['source_quantity']
     return display_qty(r['quantity'],r['display_factor'])
 
-def add_material(c,s,u='',cu='',factor='',du='',df=''):
+def add_material(c,s,u='',du='',df=''):
     s=name(s);i=lookup(c,s)
     if i:return i
-    u,cu,factor=material_units(u,cu,factor)
+    u=material_units(u)
     du,df=display_units(u,du,df)
-    i=c.execute(insert(materials).values(name=s,name_key=key(s),unit=u,cost_unit=cu,cost_factor=factor,display_unit=du,display_factor=df).returning(materials.c.id)).scalar_one()
+    i=c.execute(insert(materials).values(name=s,name_key=key(s),unit=u,display_unit=du,display_factor=df).returning(materials.c.id)).scalar_one()
     c.execute(insert(aliases).values(name_key=key(s),name=s,material_id=i));return i
 
 def alias(c,s,i):
     s=name(s);prev=lookup(c,s)
     if prev and prev!=i:raise ValueError(f'다른 원물에 이미 연결됨: {s}')
     if not prev:c.execute(insert(aliases).values(name_key=key(s),name=s,material_id=i))
-def rename(c,i,s,u,cu='',factor='',du='',df=''):
-    u,cu,factor=material_units(u,cu,factor)
+def rename(c,i,s,u,du='',df=''):
+    u=material_units(u)
     du,df=display_units(u,du,df)
     s=name(s);old=c.execute(select(materials).where(materials.c.id==i)).mappings().one()
-    alias(c,s,i);c.execute(update(materials).where(materials.c.id==i).values(name=s,name_key=key(s),unit=u,cost_unit=cu,cost_factor=factor,display_unit=du,display_factor=df));log(c,'원물명/단위 변경',{'id':code(i),'before':dict(old),'after':s,'unit':u,'cost_unit':cu,'cost_factor':factor,'display_unit':du,'display_factor':df})
+    alias(c,s,i);c.execute(update(materials).where(materials.c.id==i).values(name=s,name_key=key(s),unit=u,display_unit=du,display_factor=df));log(c,'원물명/단위 변경',{'id':code(i),'before':dict(old),'after':s,'unit':u,'display_unit':du,'display_factor':df})
 
 def save_rule(c,original,i,u,mult,on,replace=False):
     original=name(original);mult=number(mult,True);u=unit(u)
@@ -177,30 +167,63 @@ def resolve(c,r):
     q=number(r['quantity']*rule['multiplier'],True)
     return dict(base,status='입력완료',converted_quantity=q,applied_multiplier=rule['multiplier'])
 
-def process(c,i,reprocess=False,bulk=False):
+def reactivation_preview(c,r):
+    # Only formerly excluded lines whose original-name rule is currently active.
+    if r['status']!='미사용제외' or negative_line(r) or r['manual_quantity'] is not None:return None
+    if c.execute(select(records.c.id).where(records.c.line_id==r['id'])).first():return None
+    rule=c.execute(select(rules.c.active).where(rules.c.name_key==key(r['original']))).scalar_one_or_none()
+    if not rule:return None
+    try:return resolve(c,r)
+    except ValueError:return {'status':'환산 확인 필요'}
+
+def apply_line(c,s,r,out):
+    values={'material_id':None,'converted_quantity':None,'applied_multiplier':None,'applied_name':None};values.update(out)
+    c.execute(update(lines).where(lines.c.id==r['id']).values(**values))
+    if out['status']=='입력완료':c.execute(insert(records).values(day=s['day'],material_id=out['material_id'],original_name=r['original'],quantity=out['converted_quantity'],amount=r['amount'],line_id=r['id']))
+
+def process(c,i,bulk=False):
     s=c.execute(select(slips).where(slips.c.id==i)).mappings().one()
     if s['legacy'] or s['cancelled']:raise ValueError('과거 전표 또는 취소 전표는 처리할 수 없습니다.')
     rs=c.execute(select(lines).where(lines.c.slip_id==i)).mappings().all()
-    if reprocess:
-        log(c,'전표 재처리 이전',{'slip':s['number'],'lines':[dict(r) for r in rs]})
-        c.execute(delete(records).where(records.c.line_id.in_([r['id'] for r in rs if r['manual_quantity'] is None])))
     for r in rs:
-        # A manual correction belongs to this specific statement line. Keep its
-        # record, material mapping and baseline even when global rules change.
+        # Preserve posted records and manual corrections during registration.
         if negative_line(r):
             c.execute(update(lines).where(lines.c.id==r['id']).values(status='음수제외'))
             continue
-        if r['manual_quantity'] is not None:continue
-        if not reprocess and r['status'] in ('입력완료','미사용제외'):continue
+        if r['manual_quantity'] is not None or r['status']=='입력완료':continue
+        if r['status']=='미사용제외':
+            # Only explicit per-slip registration can reactivate these rows.
+            # Ordinary bulk processing must never restore historical exclusions.
+            if bulk:continue
+            out=reactivation_preview(c,r)
+            if not out or out['status']!='입력완료':continue
+            apply_line(c,s,r,out)
+            log(c,'사용 전환 품목 등록',{'number':s['number'],'line_id':r['id'],'quantity':out['converted_quantity'],'amount':r['amount']})
+            continue
         if bulk and r['status']=='대기':continue
         try:out=resolve(c,r)
         except ValueError:
             if not bulk:raise
             out={'status':'환산 확인 필요'}
-        values={'material_id':None,'converted_quantity':None,'applied_multiplier':None,'applied_name':None};values.update(out)
-        c.execute(update(lines).where(lines.c.id==r['id']).values(**values))
-        if out['status']=='입력완료':c.execute(insert(records).values(day=s['day'],material_id=out['material_id'],original_name=r['original'],quantity=out['converted_quantity'],amount=r['amount'],line_id=r['id']))
-    log(c,'전표 재처리' if reprocess else '전표 반영',{'number':s['number']})
+        apply_line(c,s,r,out)
+    log(c,'전표 반영',{'number':s['number']})
+
+def register_reactivated(c,ids):
+    # Called inside serialized transaction: verify all selections before writing.
+    if not ids:raise ValueError('등록할 품목을 선택하세요.')
+    if len(ids)>500:raise ValueError('한 번에 최대 500개 품목을 선택할 수 있습니다.')
+    selected=[]
+    for lid in sorted(set(ids)):
+        r=c.execute(select(lines).where(lines.c.id==lid)).mappings().first()
+        if not r:raise ValueError('품목 상태가 변경되었습니다. 목록을 다시 확인하세요.')
+        s=c.execute(select(slips).where(slips.c.id==r['slip_id'])).mappings().one()
+        out=None if s['legacy'] or s['cancelled'] else reactivation_preview(c,r)
+        if not out or out['status']!='입력완료':raise ValueError('선택한 품목 중 등록할 수 없는 품목이 있습니다. 목록과 현재 규칙을 다시 확인하세요.')
+        selected.append((s,r,out))
+    for s,r,out in selected:
+        apply_line(c,s,r,out)
+        log(c,'사용 전환 품목 등록',{'number':s['number'],'line_id':r['id'],'quantity':out['converted_quantity'],'amount':r['amount']})
+    return len(selected)
 
 def cancel(c,i):
     s=c.execute(select(slips).where(slips.c.id==i)).mappings().one()

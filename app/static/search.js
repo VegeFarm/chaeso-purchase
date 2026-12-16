@@ -89,4 +89,21 @@
       status.hidden = count !== 0;
     });
   }
+  for (const form of document.querySelectorAll('[data-reactivation-form]')) {
+    const all = form.querySelector('[data-reactivation-all]');
+    const count = form.querySelector('[data-reactivation-count]');
+    const items = Array.from(form.querySelectorAll('input[name="line_ids"]'));
+    const submit = form.querySelector('button');
+    function refresh() {
+      const n = items.filter(item => item.checked).length;
+      count.textContent = `선택 ${n}건`;
+      all.checked = items.length > 0 && n === items.length;
+      all.indeterminate = n > 0 && n < items.length;
+      all.disabled = items.length === 0;
+      submit.disabled = n === 0;
+    }
+    all.addEventListener('change', () => {items.forEach(item => {item.checked = all.checked;});refresh();});
+    items.forEach(item => item.addEventListener('change', refresh));
+    refresh();
+  }
 })();
