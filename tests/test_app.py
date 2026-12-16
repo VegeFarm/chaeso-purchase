@@ -120,7 +120,7 @@ def test_dashboard_period_and_product():
             return BeautifulSoup(r.text,'html.parser')
         def metric(s,key):return s.select_one(f'[data-summary={key}]').get_text(strip=True)
         s=page({'start':'2031-01-01','end':'2031-01-04','mid':b})
-        assert [metric(s,k) for k in ['avg','qty','amount']]==['2,300원','10 kg','23,000원']
+        assert [metric(s,k) for k in ['avg','qty','amount']]==['2,300원/kg','10 kg','23,000원']
         assert len(s.select('#dashboard-daily tbody tr'))==2
         chart=json.loads(s.select_one('#dashboard-chart')['data-chart'])
         assert [r['day'] for r in chart['day']]==['2031-01-01','2031-01-03']
@@ -129,7 +129,7 @@ def test_dashboard_period_and_product():
         assert Decimal(chart['month'][0]['amount'])==23000
         assert not s.select('#rank-a, #rank-q')
         assert client.get('/api/v1/daily-prices',params={'start':'2031-01-01','end':'2031-01-04','mid':b}).json()[0]['name']=='대시보드바질' 
-        assert s.select_one('#dashboard-daily tbody tr:last-child').get_text(strip=True)=='2031-01-01대시보드바질5 kg1,600원8,000원'
+        assert s.select_one('#dashboard-daily tbody tr:last-child').get_text(strip=True)=='2031-01-01대시보드바질5 kg1,600원/kg8,000원'
         assert s.select_one('select[name=mid] option[selected]').get_text()=='대시보드바질'
         assert all('RM' not in o.get_text() for o in s.select('[data-material-picker] option'))
         assert '최근 매입일별 금액' not in s.get_text()
@@ -181,3 +181,106 @@ def test_rank_limit_and_unpaged_chart():
         assert s.select_one('[data-summary=qty]').get_text(strip=True)=='117'
         assert s.select_one('[data-summary=amount]').get_text(strip=True)=='1,150원'
         assert client.get('/static/dashboard.js').status_code==200
+
+
+def test_cost_units_and_historical_view():
+    from bs4 import BeautifulSoup
+    from openpyxl import load_workbook
+    with TestClient(app) as client:
+        client.auth=('admin','test-password-1234')
+        with engine.begin() as c:
+            i=add_material(c,'단가검증라디치오','박스')
+            save_rule(c,'단가검증라디치오 원본',i,'BOX',1,True)
+            c.execute(insert(records),[dict(day=date(2034,1,d),material_id=i,original_name='과거',quantity=q,amount=a,source_key=f'unit-test:{d}') for d,q,a in [(1,5,150000),(2,3,108000),(3,4,96000)]])
+        edit={'csrf':TOKEN,'material_name':'단가검증라디치오','base_unit':'박스','cost_unit':'통','cost_factor':'12'}
+        r=client.post(f'/materials/{i}',data=edit);assert r.url.path=='/materials'
+        params={'start':'2034-01-01','end':'2034-01-03','mid':i}
+        s=BeautifulSoup(client.get('/',params=params).text,'html.parser')
+        assert [s.select_one(f'[data-summary={k}]').get_text(strip=True) for k in ['qty','avg','amount']]==['12 박스','2,458원/통','354,000원']
+        chart=json.loads(s.select_one('#dashboard-chart')['data-chart'])
+        assert Decimal(chart['day'][0]['avg'])==2500 and Decimal(chart['month'][0]['qty'])==12
+        assert Decimal(chart['month'][0]['avg']).quantize(Decimal('.01'))==Decimal('2458.33')
+        s=BeautifulSoup(client.get('/',params={**params,'mid':0}).text,'html.parser')
+        assert '12 박스' in s.select_one('#rank-q').get_text() and '2,458원/통' in s.select_one('#dashboard-products').get_text()
+        assert '2,500원/통' in client.get('/records',params=params).text
+        api=client.get('/api/v1/daily-prices',params=params).json()[0]
+        assert Decimal(api['quantity'])==5 and Decimal(api['unit_price'])==30000
+        assert Decimal(api['cost_quantity'])==60 and Decimal(api['cost_unit_price'])==2500 and api['cost_unit']=='통'
+        w=load_workbook(io.BytesIO(client.get('/export.xlsx',params=params).content));row=list(w.active.values)[1]
+        assert row[4:6]==(5,150000) and row[7:]==(2500,'박스','통',12,60)
+        for changes,msg in [({'cost_factor':''},'환산수량을 입력'),({'base_unit':''},'매입단위를 입력'),({'cost_factor':'0'},'숫자 범위')]:
+            r=client.post(f'/materials/{i}',data={**edit,**changes});assert msg in r.text
+        with engine.connect() as c:
+            assert c.execute(select(materials.c.cost_factor).where(materials.c.id==i)).scalar_one()==12
+            assert c.execute(select(func.sum(records.c.quantity),func.sum(records.c.amount)).where(records.c.material_id==i)).one()==(12,354000)
+        # Different original unit and purchase display unit: rule handles conversion, factor handles price only.
+        data=[{'row_type':'goods','name':'단가검증라디치오 원본','quantity':2,'unit':'BOX','unit_price':24000,'sum_amount':48000}]
+        r=client.post('/upload',data={'csrf':TOKEN},files={'html':('a.html',make_html('UNIT-NEW','2034-01-04',data))})
+        client.post(r.url.path+'/process',data={'csrf':TOKEN,'confirm':'yes'})
+        api=client.get('/api/v1/daily-prices',params={**params,'end':'2034-01-04'}).json()[-1]
+        assert Decimal(api['quantity'])==2 and Decimal(api['cost_quantity'])==24 and Decimal(api['cost_unit_price'])==2000
+        # Clearing optional settings restores original unit price, not an error or data mutation.
+        client.post(f'/materials/{i}',data={**edit,'cost_unit':'','cost_factor':''})
+        assert '29,500원/박스' in client.get('/',params=params).text
+        client.post(f'/materials/{i}',data={**edit,'base_unit':'','cost_unit':'','cost_factor':''})
+        assert '29,500원' in client.get('/',params=params).text
+        assert material_units('kg','KG','1')==('kg',None,None)
+        assert material_units('','','')==('',None,None)
+
+
+def test_bulk_pending_and_chronological_order():
+    from bs4 import BeautifulSoup
+    with TestClient(app) as client:
+        client.auth=('admin','test-password-1234')
+        with engine.begin() as c:
+            i=add_material(c,'일괄검증','단')
+            save_rule(c,'일괄 기존',i,'BOX',10,True)
+        def row(n):return {'row_type':'goods','name':n,'quantity':2,'unit':'BOX','unit_price':1000,'sum_amount':2000}
+        def upload(no,d,rows,process_now=True):
+            r=client.post('/upload',data={'csrf':TOKEN},files={'html':('a.html',make_html(no,d,rows))});path=r.url.path
+            assert path.startswith('/slips/'),r.text[:500]
+            if process_now:client.post(path+'/process',data={'csrf':TOKEN,'confirm':'yes'})
+            return path
+        a=upload('BULK-12','2035-01-12',[row('일괄 기존'),row('일괄 신규'),row('일괄 미사용'),row('일괄 불일치')])
+        b=upload('BULK-10','2035-01-10',[row('일괄 신규')])
+        cpath=upload('BULK-11','2035-01-11',[row('일괄 기존')])
+        draft=upload('BULK-DRAFT','2035-01-09',[row('일괄 신규')],False)
+        cancelled=upload('BULK-CANCEL','2035-01-08',[row('일괄 신규')]);client.post(cancelled+'/process',data={'csrf':TOKEN,'confirm':'yes','mode':'cancel'})
+        with engine.begin() as c:
+            save_rule(c,'일괄 신규',i,'BOX',10,True)
+            save_rule(c,'일괄 미사용',i,'BOX',1,False)
+            save_rule(c,'일괄 불일치',i,'KG',1,True)
+        r=client.post('/pending/process',data={'csrf':TOKEN,'confirm':'yes'});assert '매입 반영 2건 · 미사용 제외 1건 · 계속 확인 필요 1건' in r.text
+        soup=BeautifulSoup(r.text,'html.parser');pending_rows=[tr.get_text(strip=True) for tr in soup.select('table tr')]
+        assert not any('BULK-10' in t for t in pending_rows)
+        assert any('BULK-12' in t and '단위 불일치' in t for t in pending_rows)
+        assert any('BULK-DRAFT' in t for t in pending_rows)
+        r=client.post('/pending/process',data={'csrf':TOKEN,'confirm':'yes'});assert '매입 반영 0건' in r.text
+        with engine.connect() as c:
+            assert c.execute(select(func.count()).select_from(records).where(records.c.material_id==i)).scalar()==4
+            assert c.execute(select(func.sum(records.c.quantity)).where(records.c.material_id==i)).scalar()==80
+        s=BeautifulSoup(client.get('/slips').text,'html.parser')
+        names=[x.get_text() for x in s.select('table a') if x.get_text() in ['BULK-10','BULK-11','BULK-12']]
+        assert names==['BULK-12','BULK-11','BULK-10']
+        s=BeautifulSoup(client.get('/records',params={'start':'2035-01-10','end':'2035-01-12','mid':i}).text,'html.parser')
+        assert [r.select_one('td').get_text() for r in s.select('table tr')[1:]]==['2035-01-12','2035-01-12','2035-01-11','2035-01-10']
+
+
+def test_additive_migration(tmp_path,monkeypatch):
+    import app.db as db
+    from sqlalchemy import create_engine,text,inspect
+    e=create_engine('sqlite:///'+str(tmp_path/'legacy.sqlite'))
+    # Reproduce the old materials schema and a previously saved original quantity.
+    with e.begin() as c:
+        c.execute(text('CREATE TABLE purchase_materials (id INTEGER PRIMARY KEY, name VARCHAR(200) NOT NULL, name_key VARCHAR(200) NOT NULL UNIQUE, unit VARCHAR(50) NOT NULL, created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP)'))
+        c.execute(text("INSERT INTO purchase_materials (id,name,name_key,unit) VALUES (257,'기존원물','기존원물','박스')"))
+    monkeypatch.setattr(db,'engine',e)
+    db.init()
+    with e.begin() as c:
+        c.execute(insert(records).values(day=date(2026,12,1),material_id=257,original_name='기존원물',quantity=3,amount=90000,source_key='old:1'))
+    db.init() # restart is idempotent
+    with e.connect() as c:
+        r=c.execute(select(materials)).mappings().one()
+        assert r['id']==257 and r['unit']=='박스' and r['cost_unit'] is None and r['cost_factor'] is None
+        assert c.execute(select(records.c.quantity,records.c.amount)).one()==(3,90000)
+    e.dispose()

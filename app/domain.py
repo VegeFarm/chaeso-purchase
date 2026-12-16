@@ -1,6 +1,6 @@
 import re, json, unicodedata
-from datetime import date,datetime
-from decimal import Decimal,InvalidOperation
+from datetime import date,datetime,timedelta
+from decimal import Decimal,InvalidOperation,ROUND_HALF_UP
 from sqlalchemy import select,insert,update,delete,func,or_
 from bs4 import BeautifulSoup
 from .db import *
@@ -38,19 +38,39 @@ def lookup(c,s):
     row=c.execute(select(aliases.c.material_id).where(aliases.c.name_key==key(s))).scalar_one_or_none()
     return row
 
-def add_material(c,s,u=''):
+def material_units(u='',cu='',factor=''):
+    u=str(u or '').strip();cu=str(cu or '').strip()
+    if len(u)>50 or len(cu)>50:raise ValueError('단위는 50자 이하로 입력하세요.')
+    if not cu or unit(cu)==unit(u):
+        if str(factor or '').strip() and number(factor,True)!=1:
+            raise ValueError('같은 단위 또는 단가계산 단위 미입력 시 환산수량은 공란 또는 1이어야 합니다.')
+        return u,None,None
+    if not u:raise ValueError('단가계산 단위를 별도로 지정하려면 매입단위를 입력하세요.')
+    if not str(factor or '').strip():raise ValueError('매입단위와 단가계산 단위가 다르면 환산수량을 입력하세요.')
+    return u,cu,number(factor,True)
+
+def cost_qty(q,factor=None):
+    return q*(factor if factor is not None else Decimal(1)) if q is not None else None
+
+def cost_price(a,q,factor=None):
+    cq=cost_qty(q,factor)
+    return a/cq if cq else None
+
+def add_material(c,s,u='',cu='',factor=''):
     s=name(s);i=lookup(c,s)
     if i:return i
-    i=c.execute(insert(materials).values(name=s,name_key=key(s),unit=u).returning(materials.c.id)).scalar_one()
+    u,cu,factor=material_units(u,cu,factor)
+    i=c.execute(insert(materials).values(name=s,name_key=key(s),unit=u,cost_unit=cu,cost_factor=factor).returning(materials.c.id)).scalar_one()
     c.execute(insert(aliases).values(name_key=key(s),name=s,material_id=i));return i
 
 def alias(c,s,i):
     s=name(s);prev=lookup(c,s)
     if prev and prev!=i:raise ValueError(f'다른 원물에 이미 연결됨: {s}')
     if not prev:c.execute(insert(aliases).values(name_key=key(s),name=s,material_id=i))
-def rename(c,i,s,u):
+def rename(c,i,s,u,cu='',factor=''):
+    u,cu,factor=material_units(u,cu,factor)
     s=name(s);old=c.execute(select(materials).where(materials.c.id==i)).mappings().one()
-    alias(c,s,i);c.execute(update(materials).where(materials.c.id==i).values(name=s,name_key=key(s),unit=u));log(c,'원물명/단위 변경',{'id':code(i),'before':dict(old),'after':s,'unit':u})
+    alias(c,s,i);c.execute(update(materials).where(materials.c.id==i).values(name=s,name_key=key(s),unit=u,cost_unit=cu,cost_factor=factor));log(c,'원물명/단위 변경',{'id':code(i),'before':dict(old),'after':s,'unit':u,'cost_unit':cu,'cost_factor':factor})
 
 def save_rule(c,original,i,u,mult,on,replace=False):
     original=name(original);mult=number(mult,True);u=unit(u)
@@ -94,7 +114,7 @@ def resolve(c,r):
     q=number(r['quantity']*rule['multiplier'],True)
     return dict(base,status='입력완료',converted_quantity=q,applied_multiplier=rule['multiplier'])
 
-def process(c,i,reprocess=False):
+def process(c,i,reprocess=False,bulk=False):
     s=c.execute(select(slips).where(slips.c.id==i)).mappings().one()
     if s['legacy'] or s['cancelled']:raise ValueError('과거 전표 또는 취소 전표는 처리할 수 없습니다.')
     rs=c.execute(select(lines).where(lines.c.slip_id==i)).mappings().all()
@@ -103,7 +123,12 @@ def process(c,i,reprocess=False):
         c.execute(delete(records).where(records.c.line_id.in_([r['id'] for r in rs])))
     for r in rs:
         if not reprocess and r['status'] in ('입력완료','미사용제외'):continue
-        out=resolve(c,r);values={'material_id':None,'converted_quantity':None,'applied_multiplier':None,'applied_name':None};values.update(out)
+        if bulk and r['status']=='대기':continue
+        try:out=resolve(c,r)
+        except ValueError:
+            if not bulk:raise
+            out={'status':'환산 확인 필요'}
+        values={'material_id':None,'converted_quantity':None,'applied_multiplier':None,'applied_name':None};values.update(out)
         c.execute(update(lines).where(lines.c.id==r['id']).values(**values))
         if out['status']=='입력완료':c.execute(insert(records).values(day=s['day'],material_id=out['material_id'],original_name=r['original'],quantity=out['converted_quantity'],amount=r['amount'],line_id=r['id']))
     log(c,'전표 재처리' if reprocess else '전표 반영',{'number':s['number']})

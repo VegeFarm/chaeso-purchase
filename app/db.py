@@ -1,5 +1,5 @@
 import os
-from sqlalchemy import create_engine, MetaData, Table, Column, Integer, String, Text, Numeric, Date, DateTime, Boolean, ForeignKey, UniqueConstraint, Index, func, insert, select, update, event
+from sqlalchemy import create_engine, MetaData, Table, Column, Integer, String, Text, Numeric, Date, DateTime, Boolean, ForeignKey, UniqueConstraint, Index, func, insert, select, update, event, inspect, text
 from sqlalchemy.pool import StaticPool
 
 url=os.getenv('DATABASE_URL','')
@@ -20,7 +20,7 @@ def pk():return Column('id',Integer,primary_key=True)
 def ts():return Column('created_at',DateTime(timezone=True),server_default=func.now(),nullable=False)
 num=Numeric(28,8)
 lock=table('write_lock',Column('id',Integer,primary_key=True))
-materials=table('materials',pk(),Column('name',String(200),nullable=False),Column('name_key',String(200),nullable=False,unique=True),Column('unit',String(50),nullable=False,default=''),ts())
+materials=table('materials',pk(),Column('name',String(200),nullable=False),Column('name_key',String(200),nullable=False,unique=True),Column('unit',String(50),nullable=False,default=''),Column('cost_unit',String(50)),Column('cost_factor',num),ts())
 aliases=table('aliases',Column('name_key',String(200),primary_key=True),Column('name',String(200),nullable=False),Column('material_id',ForeignKey(materials.c.id),nullable=False))
 rules=table('rules',pk(),Column('original',String(200),nullable=False),Column('name_key',String(200),nullable=False,unique=True),Column('material_id',ForeignKey(materials.c.id),nullable=False),Column('unit',String(50),nullable=False),Column('multiplier',num,nullable=False),Column('active',Boolean,nullable=False),ts())
 slips=table('slips',pk(),Column('number',String(200),nullable=False,unique=True),Column('day',Date,nullable=False,index=True),Column('total',num),Column('raw_json',Text),Column('legacy',Boolean,nullable=False,default=False),Column('legacy_status',String(100)),Column('cancelled',Boolean,nullable=False,default=False),ts())
@@ -30,8 +30,15 @@ batches=table('imports',Column('source',String(100),primary_key=True),Column('di
 audit=table('audit',pk(),Column('action',String(100),nullable=False),Column('detail',Text,nullable=False),ts())
 Index('purchase_records_material_day',records.c.material_id,records.c.day)
 def init():
-    m.create_all(engine)
     with engine.begin() as c:
+        # Additive migration: preserve all existing quantities, IDs and amounts.
+        if c.dialect.name == 'postgresql':
+            c.execute(text('SELECT pg_advisory_xact_lock(73041814)'))
+        m.create_all(c)
+        existing={x['name'] for x in inspect(c).get_columns(materials.name)}
+        for col,typ in [('cost_unit','VARCHAR(50)'),('cost_factor','NUMERIC(28,8)')]:
+            if col not in existing:
+                c.execute(text(f'ALTER TABLE purchase_materials ADD COLUMN {col} {typ}'))
         if c.execute(select(lock.c.id)).first() is None:c.execute(insert(lock).values(id=1))
 def serialize(c):
     c.execute(update(lock).where(lock.c.id==1).values(id=1))
