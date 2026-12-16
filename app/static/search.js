@@ -94,16 +94,19 @@
     const count = form.querySelector('[data-reactivation-count]');
     const items = Array.from(form.querySelectorAll('input[name="line_ids"]'));
     const submit = form.querySelector('button');
+    const confirm = form.querySelector('input[name=confirm]');
     function refresh() {
       const n = items.filter(item => item.checked).length;
       count.textContent = `선택 ${n}건`;
       all.checked = items.length > 0 && n === items.length;
       all.indeterminate = n > 0 && n < items.length;
       all.disabled = items.length === 0;
-      submit.disabled = n === 0;
+      confirm.disabled = items.length === 0;
+      submit.disabled = n === 0 || !confirm.checked;
     }
     all.addEventListener('change', () => {items.forEach(item => {item.checked = all.checked;});refresh();});
     items.forEach(item => item.addEventListener('change', refresh));
+    confirm.addEventListener('change', refresh);
     refresh();
   }
 })();

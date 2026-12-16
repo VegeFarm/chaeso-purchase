@@ -455,17 +455,17 @@ def test_v17_connection_checks_and_registration():
         def pending_page():
             return BeautifulSoup(client.get('/pending').text,'html.parser')
         s=pending_page()
-        assert '연결검증미등록' in s.select_one('#missing-rules').text
+        assert '연결검증미등록' in s.select_one('#pending-lines').text
         assert '연결검증미사용' in s.select_one('#inactive-rules').text
-        assert '연결검증정상' not in s.select_one('#missing-rules').text+s.select_one('#inactive-rules').text
+        assert '연결검증정상' not in s.select_one('#pending-lines').text+s.select_one('#inactive-rules').text
         assert s.select_one('[data-count=orphan-rules]').text=='0건'
-        link=s.select_one(f'#missing-rules a[href="/rules?mid={missing}"]')
+        link=s.select_one(f'#pending-lines a[href="/rules?mid={missing}"]')
         assert link is not None
         form=BeautifulSoup(client.get(link['href']).text,'html.parser').select_one('main section form')
         assert form.select_one('select[name=material_id] option[selected]')['value']==str(missing)
         assert form.select_one('input[name=original]')['value']==''
         assert client.post('/rules',data={'csrf':TOKEN,'original':'연결검증 등록 원본','material_id':missing,'multiplier':'1','use':'사용'}).url.path=='/rules'
-        assert '연결검증미등록' not in pending_page().select_one('#missing-rules').text
+        assert '연결검증미등록' not in pending_page().select_one('#pending-lines').text
         r=client.post('/rules',data={'csrf':TOKEN,'original':'연결검증 미사용 원본','material_id':inactive_id,'source_unit':'BOX','multiplier':'1','use':'사용','replace':'yes'})
         assert r.url.path=='/rules'
         assert '연결검증미사용' not in pending_page().select_one('#inactive-rules').text
@@ -500,7 +500,7 @@ def test_v17_orphan_detection_and_repair_link(tmp_path,monkeypatch):
         with e.begin() as c:save_rule(c,'연결끊긴규칙',good,'BOX',12,True,True)
         s=BeautifulSoup(client.get('/pending').text,'html.parser')
         assert s.select_one('[data-count=orphan-rules]').text=='0건'
-        assert s.select_one('[data-count=missing-rules]').text=='0건'
+        assert s.select_one('[data-count=pending-lines]').text=='0건'
     e.dispose()
 
 
@@ -744,14 +744,14 @@ def test_v192_selective_reactivation_and_slip_registration():
         assert '등록할 수 없는 품목' in choose([mid_bad]).text
 
 
-def test_v194_pending_labels_order_and_visibility():
+def test_v195_pending_labels_order_and_visibility():
     from bs4 import BeautifulSoup
     with TestClient(app) as client:
         client.auth=('admin','test-password-1234')
         response=client.get('/pending')
         assert response.status_code==200
         soup=BeautifulSoup(response.text,'html.parser')
-        expected=[('pending-lines','미등록 품목'),('missing-rules','환산규칙 누락'),('reactivated-lines','사용 전환 품목'),('orphan-rules','연결 오류'),('inactive-rules','미사용 원물')]
+        expected=[('pending-lines','미등록 품목'),('reactivated-lines','사용 전환 품목'),('orphan-rules','연결 오류'),('inactive-rules','미사용 원물')]
         assert [(a['href'][1:],a.get_text(strip=True)) for a in soup.select('#connection-summary a')]==expected
         assert [(s['id'],s.h2.get_text(strip=True)) for s in soup.select('main > section[id]')]==expected
         assert soup.select_one('[data-count=orphan-rules]').get_text(strip=True)=='0건'
@@ -761,3 +761,56 @@ def test_v194_pending_labels_order_and_visibility():
         assert form.select_one('input[name=confirm][required]') is not None
         assert '등록할 품목을 확인했습니다.' in form.get_text()
         assert '처음 등록하지 않은 전표' in soup.select_one('#pending-lines').get_text()
+
+
+
+def test_v195_unified_pending_and_reactivation_empty_table(tmp_path,monkeypatch):
+    import app.main as main
+    from bs4 import BeautifulSoup
+    from sqlalchemy import create_engine
+    e=create_engine('sqlite:///'+str(tmp_path/'unified.sqlite'))
+    m.create_all(e)
+    with e.begin() as c:
+        c.execute(insert(lock).values(id=1))
+        linked=add_material(c,'통합검증세이지','kg')
+        alias(c,'통합검증 세이지 원본',linked)
+        standalone=add_material(c,'통합검증버터헤드','통')
+        sid=c.execute(insert(slips).values(number='UNIFIED-A',day=date(2045,1,1),legacy=False,cancelled=False).returning(slips.c.id)).scalar_one()
+        for name in ['통합검증 세이지 원본','통합검증 세이지 원본','통합검증모르는상품']:
+            c.execute(insert(lines).values(slip_id=sid,original=name,unit='KG',quantity=2,amount=40000,status='미등록상품'))
+    with TestClient(app) as client:
+        client.auth=('admin','test-password-1234')
+        monkeypatch.setattr(main,'engine',e)
+        def page():
+            r=client.get('/pending');assert r.status_code==200
+            return BeautifulSoup(r.text,'html.parser')
+        s=page();sec=s.select_one('#pending-lines')
+        assert s.select_one('#missing-rules') is None
+        assert s.select_one('[data-count=pending-lines]').text=='4건'
+        assert len(sec.select('[data-pending-line]'))==3
+        assert len(sec.select('[data-missing-material]'))==1
+        assert sec.select_one(f'[data-missing-material="{standalone}"]') is not None
+        assert sec.select_one(f'[data-missing-material="{linked}"]') is None
+        matches=[r for r in sec.select('[data-pending-line]') if '통합검증 세이지 원본' in r.text]
+        assert len(matches)==2 and all('환산규칙 누락' in r.text for r in matches)
+        href=matches[0].select('td')[-1].a['href']
+        assert f'mid={linked}' in href
+        form=BeautifulSoup(client.get(href).text,'html.parser').select_one('main section form')
+        assert form.select_one('select[name=material_id] option[selected]')['value']==str(linked)
+        assert form.select_one('input[name=original]')['value']=='통합검증 세이지 원본'
+        assert '원물 확인 필요' in sec.text
+        empty=s.select_one('#reactivated-lines')
+        assert len(empty.select('th'))==9 and empty.select_one('td[colspan="9"]').text=='사용 전환 품목 없음'
+        assert empty.select_one('button[disabled]') and empty.select_one('input[name=confirm][disabled]')
+        with e.begin() as c:save_rule(c,'통합검증 세이지 원본',linked,'KG',1,True)
+        client.post('/pending/process',data={'csrf':TOKEN,'confirm':'yes'})
+        with e.connect() as c:
+            assert c.execute(select(func.count()).select_from(records)).scalar()==2
+            assert c.execute(select(func.sum(records.c.quantity))).scalar()==4
+            assert c.execute(select(func.sum(records.c.amount))).scalar()==80000
+        sec=page().select_one('#pending-lines')
+        assert len(sec.select('[data-pending-line]'))==1 and len(sec.select('[data-missing-material]'))==1
+        assert '통합검증 세이지 원본' not in sec.text
+        client.post('/pending/process',data={'csrf':TOKEN,'confirm':'yes'})
+        with e.connect() as c:assert c.execute(select(func.count()).select_from(records)).scalar()==2
+    e.dispose()

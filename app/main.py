@@ -230,6 +230,21 @@ def pending(req:Request,applied:int|None=None,excluded:int=0,remaining:int=0,rea
         rs=c.execute(select(lines,slips.c.number,slips.c.day).join(slips).where(*cond).order_by(slips.c.day.desc(),lines.c.id.desc()).limit(500)).mappings().all()
         pending_count=c.execute(select(func.count()).select_from(lines.join(slips)).where(*cond)).scalar_one()
         missing,orphan,inactive=rule_connection_status(c)
+        # Only merge a missing-material notice when its exact normalized name/alias
+        # identifies a visible pending line. Keep all real transaction lines separate.
+        missing_by_id={m['id']:m for m in missing}
+        alias_ids=dict(c.execute(select(aliases.c.name_key,aliases.c.material_id)).all())
+        rule_keys=set(c.execute(select(rules.c.name_key)).scalars())
+        covered=set()
+        pending_rows=[]
+        for r in rs:
+            k=key(r['original'])
+            mid=alias_ids.get(k) if k not in rule_keys else None
+            material=missing_by_id.get(mid)
+            if material:covered.add(mid)
+            pending_rows.append(dict(r,missing_material=material,needs_material=k not in rule_keys and k not in alias_ids))
+        rs=pending_rows
+        missing=[m for m in missing if m['id'] not in covered]
         # Use the same Unicode name normalization as the existing resolver.
         active_keys=set(c.execute(select(rules.c.name_key).where(rules.c.active==True)).scalars())
         posted=select(records.c.id).where(records.c.line_id==lines.c.id).exists()
