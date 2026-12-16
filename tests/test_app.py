@@ -89,9 +89,12 @@ def test_display_and_search():
             r=client.get(path);assert r.status_code==200
             assert "script-src 'self'" in r.headers['content-security-policy']
             soup=BeautifulSoup(r.text,'html.parser')
-            picker_select=soup.select_one('[data-material-picker] select')
-            assert picker_select is not None
-            names=[o.get_text().split(' · ')[0] for o in picker_select.select('option') if o.get('value') not in ('','0')]
+            if path=='/materials':
+                names=[r.select('td')[1].get_text() for r in soup.select('.materials-table tbody tr')]
+            else:
+                picker_select=soup.select_one('[data-material-picker] select')
+                assert picker_select is not None
+                names=[o.get_text().split(' · ')[0] for o in picker_select.select('option') if o.get('value') not in ('','0')]
             assert names==sorted(names),names
         assert client.get('/static/search.js').status_code==200
         r=client.get('/rules');assert 'class="state-use"' in r.text and 'class="state-unused"' in r.text
@@ -571,3 +574,75 @@ def test_negative_items_hidden_and_not_applied():
         w=load_workbook(io.BytesIO(client.get('/export.xlsx',params=params).content))
         assert len(list(w.active.values))==2
         assert '음수전용품목' in client.get('/backup.json').text
+
+
+
+def test_v19_cancelled_slip_reupload_and_duplicate_guard():
+    from bs4 import BeautifulSoup
+    with TestClient(app) as client:
+        client.auth=('admin','test-password-1234')
+        with engine.begin() as c:
+            mid=add_material(c,'재등록검증','통',du='BOX',df='12')
+            save_rule(c,'재등록검증',mid,'BOX',12,True)
+        def row(q,a):return {'row_type':'goods','name':'재등록검증','quantity':q,'unit':'BOX','unit_price':a/q,'sum_amount':a}
+        def upload(rows):return client.post('/upload',data={'csrf':TOKEN},files={'html':('a.html',make_html('V19-REUPLOAD','2042-01-01',rows))})
+        path=upload([row(2,24000)]).url.path
+        sid=int(path.split('/')[-1])
+        def action(mode):return client.post(path+'/process',data={'csrf':TOKEN,'mode':mode,'confirm':'yes'})
+        # Cancel a staged slip and upload a changed version of the same number.
+        assert '취소됨' in action('cancel').text
+        r=upload([row(3,36000)]);assert r.url.path==path and not r.url.query and '취소됨' not in r.text
+        with engine.connect() as c:
+            assert c.execute(select(lines.c.quantity).where(lines.c.slip_id==sid)).scalar_one()==3
+            assert c.execute(select(records.c.id).where(records.c.material_id==mid)).first() is None
+        assert '입력완료' in action('pending').text
+        assert '중복 저장하지 않았습니다' in upload([row(4,48000)]).text
+        with engine.connect() as c:
+            assert c.execute(select(records.c.quantity).where(records.c.material_id==mid)).scalar_one()==36
+            assert c.execute(select(records.c.amount).where(records.c.material_id==mid)).scalar_one()==36000
+        # Cancel a previously posted slip, including a manual correction, and start a fresh review.
+        with engine.begin() as c:
+            rid=c.execute(select(records.c.id).where(records.c.material_id==mid)).scalar_one()
+            correct_record_quantity(c,rid,'30')
+        r=action('cancel');assert '매입 반영 금액 0원' in r.text
+        r=upload([row(1,12000),row(-1,-12000)]);assert r.url.path==path and not r.url.query
+        with engine.connect() as c:
+            ls=c.execute(select(lines).where(lines.c.slip_id==sid)).mappings().all()
+            assert len(ls)==2 and all(x['manual_quantity'] is None for x in ls)
+            assert {x['status'] for x in ls}=={'대기','음수제외'}
+            assert c.execute(select(records.c.id).where(records.c.material_id==mid)).first() is None
+            events=c.execute(select(audit.c.detail).where(audit.c.action=='취소 전표 재등록 이전')).scalars().all()
+            assert any(any(x['manual_quantity'] is not None for x in json.loads(v)['lines']) for v in events)
+        action('pending');action('pending')
+        with engine.connect() as c:
+            assert c.execute(select(records.c.quantity).where(records.c.material_id==mid)).scalar_one()==12
+            assert c.execute(select(records.c.amount).where(records.c.material_id==mid)).scalar_one()==12000
+            assert c.execute(select(func.count()).select_from(slips).where(slips.c.number=='V19-REUPLOAD')).scalar_one()==1
+        # Legacy slips must remain blocked, even if flagged cancelled.
+        with engine.begin() as c:
+            c.execute(insert(slips).values(number='V19-LEGACY',day=date(2042,1,2),legacy=True,cancelled=True,legacy_status='처리완료'))
+        assert '중복 저장하지 않았습니다' in client.post('/upload',data={'csrf':TOKEN},files={'html':('a.html',make_html('V19-LEGACY','2042-01-02'))}).text
+
+
+def test_v19_material_table_and_alias_preservation():
+    from bs4 import BeautifulSoup
+    with TestClient(app) as client:
+        client.auth=('admin','test-password-1234')
+        with engine.begin() as c:
+            mid=add_material(c,'표개선원물','통',du='BOX',df='12')
+            alias(c,'표개선별칭',mid)
+            save_rule(c,'표개선전표',mid,'BOX',12,True)
+        soup=BeautifulSoup(client.get('/materials').text,'html.parser')
+        assert '이전 품명 연결' not in soup.text and '등록된 별칭' not in soup.text
+        assert client.post('/aliases',data={'csrf':TOKEN,'old_name':'금지별칭','material_id':mid}).status_code==404
+        table=soup.select_one('.materials-table')
+        assert [x.text for x in table.select('thead th')]==['고유번호','원물명','기록단위','매입량 표시단위','표시단위당 수량','단가계산 단위','단가 환산수량','수정']
+        row=table.select_one('tr[data-search-row=표개선원물]')
+        assert [x.text for x in row.select('td')[:5]]==[code(mid),'표개선원물','통','BOX','12']
+        assert row.select_one('details').get('open') is None
+        assert row.select_one('input[name=display_factor]')['value']=='12'
+        r=client.post(f'/materials/{mid}',data={'csrf':TOKEN,'material_name':'표개선변경','base_unit':'통','display_unit':'BOX','display_factor':'12','cost_unit':'','cost_factor':''})
+        assert r.url.path=='/materials'
+        with engine.connect() as c:
+            assert lookup(c,'표개선원물')==lookup(c,'표개선별칭')==lookup(c,'표개선변경')==mid
+            assert c.execute(select(rules.c.material_id).where(rules.c.original=='표개선전표')).scalar_one()==mid

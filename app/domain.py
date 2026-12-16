@@ -146,12 +146,25 @@ def negative_line(r):
 
 def stage(c,data):
     n,d,t,rows,obj=parse_html(data)
-    existing=c.execute(select(slips.c.id).where(slips.c.number==n)).scalar_one_or_none()
-    if existing:return existing,False
+    existing=c.execute(select(slips).where(slips.c.number==n)).mappings().first()
+    if existing and (existing['legacy'] or not existing['cancelled']):return existing['id'],False
     # Historical daily aggregates lack slip keys; guard against overlapping dates.
     if c.execute(select(records.c.id).where(records.c.day==d,records.c.line_id.is_(None)).limit(1)).first():raise ValueError('해당 날짜에 과거 매입기록이 있습니다. 중복 가능성 때문에 신규 전표 등록을 차단했습니다.')
-    i=c.execute(insert(slips).values(number=n,day=d,total=t,raw_json=json.dumps(obj,ensure_ascii=False),legacy=False,cancelled=False).returning(slips.c.id)).scalar_one()
-    c.execute(insert(lines),[dict(r,slip_id=i,status='음수제외' if negative_line(r) else '대기') for r in rows]);log(c,'전표 등록 대기',{'number':n,'rows':len(rows)});return i,True
+    values=dict(number=n,day=d,total=t,raw_json=json.dumps(obj,ensure_ascii=False),legacy=False,cancelled=False)
+    if existing:
+        # Cancelled slips can be uploaded again. Keep the old version in audit,
+        # reuse its unique number/id, and stage fresh lines without auto-posting.
+        i=existing['id']
+        old_lines=c.execute(select(lines).where(lines.c.slip_id==i)).mappings().all()
+        old_ids=[r['id'] for r in old_lines]
+        if c.execute(select(records.c.id).where(records.c.line_id.in_(old_ids)).limit(1)).first():
+            raise ValueError('취소 전표에 남은 매입기록이 있습니다. 중복 방지를 위해 재등록을 중단했습니다.')
+        log(c,'취소 전표 재등록 이전',{'slip':dict(existing),'lines':[dict(r) for r in old_lines]})
+        c.execute(delete(lines).where(lines.c.slip_id==i))
+        c.execute(update(slips).where(slips.c.id==i).values(**values))
+    else:
+        i=c.execute(insert(slips).values(**values).returning(slips.c.id)).scalar_one()
+    c.execute(insert(lines),[dict(r,slip_id=i,status='음수제외' if negative_line(r) else '대기') for r in rows]);log(c,'취소 전표 재등록 대기' if existing else '전표 등록 대기',{'number':n,'rows':len(rows)});return i,True
 
 def resolve(c,r):
     if negative_line(r):return {'status':'음수제외'}

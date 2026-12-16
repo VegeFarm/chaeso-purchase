@@ -128,8 +128,8 @@ def home(req:Request,start:str|None=None,end:str|None=None,mid:int=0,offset:int=
 @app.get('/materials',dependencies=[Depends(auth)])
 def material_page(req:Request):
     with engine.connect() as c:
-        ms=get_materials(c);als=sorted(c.execute(select(aliases)).mappings().all(),key=lambda r:korean_key(r['name']))
-    return page(req,'materials',ms=ms,als=als)
+        ms=get_materials(c)
+    return page(req,'materials',ms=ms)
 @app.post('/materials',dependencies=[Depends(auth),Depends(csrf)])
 def material_add(req:Request,material_name:str=Form(...),base_unit:str=Form(''),cost_unit:str=Form(''),cost_factor:str=Form(''),display_unit:str=Form(''),display_factor:str=Form('')):
     try:
@@ -143,12 +143,6 @@ def material_add(req:Request,material_name:str=Form(...),base_unit:str=Form(''),
 def material_edit(req:Request,i:int,material_name:str=Form(...),base_unit:str=Form(''),cost_unit:str=Form(''),cost_factor:str=Form(''),display_unit:str=Form(''),display_factor:str=Form('')):
     try:
         with engine.begin() as c:serialize(c);rename(c,i,material_name,base_unit,cost_unit,cost_factor,display_unit,display_factor)
-        return go('/materials')
-    except Exception as e:return err(req,e)
-@app.post('/aliases',dependencies=[Depends(auth),Depends(csrf)])
-def alias_add(req:Request,old_name:str=Form(...),material_id:int=Form(...)):
-    try:
-        with engine.begin() as c:serialize(c);alias(c,old_name,material_id);log(c,'과거명 연결',{'name':old_name,'id':code(material_id)})
         return go('/materials')
     except Exception as e:return err(req,e)
 @app.get('/rules',dependencies=[Depends(auth)])
@@ -193,10 +187,10 @@ def slip_detail(req:Request,i:int,duplicate:int=0):
         ls=get_lines(c,i);preview={}
         hidden=c.execute(select(lines.c.id).where(lines.c.slip_id==i,~visible_line()).limit(1)).first() is not None
         for r in ls:
-            if r['status'] not in ('입력완료','미사용제외'):
+            if not s['cancelled'] and r['status'] not in ('입력완료','미사용제외'):
                 try:preview[r['id']]=resolve(c,r)
                 except ValueError:preview[r['id']]={'status':'환산 확인 필요'}
-        total=sum((r['amount'] for r in ls),Decimal(0));applied=sum((r['amount'] for r in ls if r['status']=='입력완료'),Decimal(0))
+        total=sum((r['amount'] for r in ls),Decimal(0));applied=Decimal(0) if s['cancelled'] else sum((r['amount'] for r in ls if r['status']=='입력완료'),Decimal(0))
     return page(req,'slip',s=s,ls=ls,preview=preview,duplicate=duplicate,total=total,applied=applied,shown_total=total if hidden else s['total'],check_total=not hidden)
 @app.post('/slips/{i}/process',dependencies=[Depends(auth),Depends(csrf)])
 def slip_process(req:Request,i:int,mode:str=Form('pending'),confirm:str=Form('')):
