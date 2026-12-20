@@ -279,22 +279,45 @@ def rule_connection_status(c):
 def pending(req:Request,applied:int|None=None,excluded:int=0,remaining:int=0,reactivated:int|None=None,react_offset:int=0):
     with engine.connect() as c:
         cond=(slips.c.cancelled==False,visible_line(),lines.c.status.not_in(['입력완료','미사용제외','음수제외']))
-        rs=c.execute(select(lines,slips.c.number,slips.c.day).join(slips).where(*cond).order_by(slips.c.day.desc(),lines.c.id.desc()).limit(500)).mappings().all()
+        rs=c.execute(select(lines,slips.c.number,slips.c.day,slips.c.legacy).join(slips).where(*cond).order_by(slips.c.day.desc(),lines.c.id.desc()).limit(500)).mappings().all()
         pending_count=c.execute(select(func.count()).select_from(lines.join(slips)).where(*cond)).scalar_one()
         missing,orphan,inactive=rule_connection_status(c)
         # Only merge a missing-material notice when its exact normalized name/alias
         # identifies a visible pending line. Keep all real transaction lines separate.
         missing_by_id={m['id']:m for m in missing}
         alias_ids=dict(c.execute(select(aliases.c.name_key,aliases.c.material_id)).all())
-        rule_keys=set(c.execute(select(rules.c.name_key)).scalars())
+        rule_map={rule.name_key:rule for rule in c.execute(
+            select(rules,materials.c.name.label('material_name')).outerjoin(materials)
+        ).mappings()}
         covered=set()
         pending_rows=[]
         for r in rs:
             k=key(r['original'])
-            mid=alias_ids.get(k) if k not in rule_keys else None
+            rule=rule_map.get(k)
+            mid=alias_ids.get(k) if rule is None else None
             material=missing_by_id.get(mid)
             if material:covered.add(mid)
-            pending_rows.append(dict(r,missing_material=material,needs_material=k not in rule_keys and k not in alias_ids))
+            if rule is None:
+                status='원물 확인 필요' if mid is None else '환산규칙 누락'
+            elif rule.material_name is None:
+                status='연결 원물 없음'
+            else:
+                try:
+                    status=resolve_rule(r,rule,rule.material_name)['status']
+                except ValueError:
+                    status='환산 확인 필요'
+                if status=='입력완료':
+                    status='등록 가능'
+                elif status=='미사용제외':
+                    status='미사용 제외 예정'
+            if r.legacy:
+                status='이전 전표'
+            elif r.manual_quantity is not None:
+                status='수동 수정 확인'
+            elif r.status=='대기' and status in ('등록 가능','미사용 제외 예정'):
+                status='전표 상세에서 등록'
+            pending_rows.append(dict(r,missing_material=material,mid=mid,rule=rule,
+                needs_material=rule is None and mid is None,preview_status=status))
         rs=pending_rows
         missing=[m for m in missing if m['id'] not in covered]
         # Use the same Unicode name normalization as the existing resolver.

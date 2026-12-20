@@ -160,7 +160,12 @@ def resolve(c,r):
     if negative_line(r):return {'status':'음수제외'}
     rule=c.execute(select(rules).where(rules.c.name_key==key(r['original']))).mappings().first()
     if rule is None:return {'status':'미등록상품'}
-    i=rule['material_id'];n=c.execute(select(materials.c.name).where(materials.c.id==i)).scalar_one();base={'material_id':i,'applied_name':n}
+    i=rule['material_id'];n=c.execute(select(materials.c.name).where(materials.c.id==i)).scalar_one()
+    return resolve_rule(r,rule,n)
+
+def resolve_rule(r,rule,n):
+    i=rule['material_id']
+    base={'material_id':i,'applied_name':n}
     if not rule['active']:return dict(base,status='미사용제외')
     if rule['unit'] and r['unit'] and rule['unit']!=r['unit']:return dict(base,status='단위 불일치')
     if r['quantity']==0:return dict(base,status='반품/수량 확인')
