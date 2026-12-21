@@ -129,3 +129,80 @@
     if(!confirm('선택과 필터에 관계없이 화면 밖의 처리 가능 품목까지 일괄 반영합니다. 계속할까요?'))e.preventDefault();
   };
 })();
+
+// Keep the original POST form (including its CSRF token) intact in the dialog.
+(() => {
+  const modal=document.getElementById('quantity-modal');
+  if(modal && typeof modal.showModal==='function') {
+    let active;
+    modal.querySelector('button').onclick=()=>modal.close();
+    modal.addEventListener('close',()=>{
+      if(!active||modal.open)return;
+      const {details,form,opener}=active;
+      details.append(form);
+      form.reset();
+      form.querySelector('[name=actual_quantity]').dispatchEvent(new Event('input'));
+      active=null;
+      opener.focus({preventScroll:true});
+    });
+    for(const form of document.querySelectorAll('.correction')) {
+      const details=form.closest('details'), opener=details.querySelector('summary');
+      const cancel=document.createElement('button');
+      cancel.textContent='취소';
+      cancel.type='button';
+      cancel.className='alt';
+      cancel.onclick=()=>modal.close();
+      form.querySelector('.dialog-actions').insertBefore(cancel,form.querySelector('[value=save]'));
+      opener.setAttribute('aria-haspopup','dialog');
+      opener.onclick=event=>{
+        event.preventDefault();
+        active={details,form,opener};
+        modal.querySelector('h3').textContent=form.dataset.name;
+        modal.append(form);
+        modal.showModal();
+        const field=form.querySelector('[name=actual_quantity]');
+        field.focus();
+        field.select();
+      };
+    }
+  }
+  for(const select of document.querySelectorAll('.entry select[name=use]')) {
+    const toggle=document.createElement('button');
+    toggle.type='button';
+    toggle.className='use-switch';
+    toggle.setAttribute('role','switch');
+    toggle.setAttribute('aria-label','환산규칙 사용');
+    function render(){
+      toggle.setAttribute('aria-checked',String(select.value==='사용'));
+      toggle.textContent=select.value;
+    }
+    toggle.onclick=()=>{
+      select.value=select.value==='사용'?'미사용':'사용';
+      select.dispatchEvent(new Event('change',{bubbles:true}));
+    };
+    select.onchange=render;
+    select.hidden=true;
+    select.after(toggle);
+    render();
+  }
+  for(const field of document.querySelectorAll('.entry input:not([hidden]),.entry button.use-switch')) {
+    const caption=field.closest('div')?.querySelector('label');
+    if(caption) {
+      field.id=field.id||'entry-'+(field.name||field.getAttribute('role'));
+      caption.htmlFor=field.id;
+    }
+  }
+  const page=document.body.dataset.page;
+  if(page==='slips'||page==='slip') {
+    for(const cell of document.querySelectorAll('main tr td:last-child')) {
+      if(cell.colSpan>1||cell.querySelector('span'))continue;
+      const text=cell.firstChild?.textContent.trim();
+      if(!text)continue;
+      const tag=document.createElement('span');
+      tag.className='status '+(['처리완료','입력완료'].includes(text)?'done':/취소|미사용/.test(text)?'off':'check');
+      tag.textContent=text.endsWith(' → 입력완료')?'등록 가능':text;
+      if(tag.textContent==='등록 가능')tag.className='status done';
+      cell.firstChild.replaceWith(tag);
+    }
+  }
+})();
