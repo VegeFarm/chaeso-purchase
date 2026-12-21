@@ -31,7 +31,7 @@ async def lifespan(app):
 app=FastAPI(title='채소팜 매입관리',lifespan=lifespan,docs_url=None,redoc_url=None,openapi_url=None)
 app.mount('/static', StaticFiles(directory=os.path.join(os.path.dirname(__file__),'static')), name='static')
 t=Jinja2Templates(directory=os.path.join(os.path.dirname(__file__),'templates'))
-t.env.globals.update(rm=code,csrf=TOKEN)
+t.env.globals.update(rm=code,csrf=TOKEN,normalize_unit=unit)
 def fmt(x):
     if x is None:return '—'
     if isinstance(x,(int,float,Decimal)):
@@ -141,7 +141,7 @@ def change_class(value):
     return 'price-up' if rounded>0 else 'price-down' if rounded<0 else ''
 t.env.filters['change_class']=change_class
 
-@app.get('/',dependencies=[Depends(auth)])
+@app.get('/classic',dependencies=[Depends(auth)])
 def home(req:Request,start:str|None=None,end:str|None=None,mid:int=0,offset:int=0,period:str=""):
     today=datetime.now(ZoneInfo('Asia/Seoul')).date()
     # No query: today. Explicit empty dates: unbounded period.
@@ -185,10 +185,11 @@ def home(req:Request,start:str|None=None,end:str|None=None,mid:int=0,offset:int=
         return page(req,'home',preset=period or ('today' if start==end==str(today) else ''),today=today,total=total,month=month,count=count,pending=pending,ms=ms,start=start,end=end,mid=mid,offset=offset,n=n,rs=rs,summaries=summaries,amount=amount,qty=(summaries[0]['display_q'] if summaries else Decimal(0)) if mid else None,avg=avg,selected=selected,price_unit=price_unit,display_unit=display_unit,chart=chart,amount_top=amount_top,qty_top=qty_top,analysis=analysis)
     except Exception as e:return err(req,e)
 @app.get('/materials',dependencies=[Depends(auth)])
-def material_page(req:Request):
+def material_page(req:Request,edit:int=0):
     with engine.connect() as c:
         ms=get_materials(c)
-    return page(req,'materials',ms=ms)
+        locked=set(c.execute(select(records.c.material_id).union(select(rules.c.material_id))).scalars())
+    return page(req,'materials',ms=ms,locked=locked,edit=edit,focus=next((m for m in ms if m['id']==edit),None))
 @app.post('/materials',dependencies=[Depends(auth),Depends(csrf)])
 def material_add(req:Request,material_name:str=Form(...),base_unit:str=Form(''),display_unit:str=Form(''),display_factor:str=Form('')):
     try:
@@ -201,14 +202,21 @@ def material_add(req:Request,material_name:str=Form(...),base_unit:str=Form(''),
 @app.post('/materials/{i}',dependencies=[Depends(auth),Depends(csrf)])
 def material_edit(req:Request,i:int,material_name:str=Form(...),base_unit:str=Form(''),display_unit:str=Form(''),display_factor:str=Form('')):
     try:
-        with engine.begin() as c:serialize(c);rename(c,i,material_name,base_unit,display_unit,display_factor)
+        with engine.begin() as c:
+            serialize(c)
+            old=c.execute(select(materials.c.unit).where(materials.c.id==i)).scalar_one()
+            display_units(base_unit,display_unit,display_factor)
+            if old and old!=base_unit.strip() and (c.execute(select(records.c.id).where(records.c.material_id==i).limit(1)).first() or c.execute(select(rules.c.id).where(rules.c.material_id==i).limit(1)).first()):
+                raise ValueError('매입기록이나 환산규칙이 있는 원물은 기록단위를 바꿀 수 없습니다.')
+            rename(c,i,material_name,base_unit,display_unit,display_factor)
         return go('/materials')
     except Exception as e:return err(req,e)
 @app.get('/rules',dependencies=[Depends(auth)])
 def rule_page(req:Request,original:str='',source_unit:str='',mid:int=0,repair:int=0):
     with engine.connect() as c:
-        ms=get_materials(c);rs=sorted(c.execute(select(rules,materials.c.name.label('material_name')).outerjoin(materials)).mappings().all(),key=lambda r:(korean_key(r['original']),r['id']))
-    return page(req,'rules',ms=ms,rs=rs,original=original,source_unit=source_unit,mid=mid,repair=repair)
+        ms=get_materials(c);rs=sorted(c.execute(select(rules,materials.c.name.label('material_name'),materials.c.unit.label('base')).outerjoin(materials)).mappings().all(),key=lambda r:(korean_key(r['original']),r['id']))
+    focus=next((r for r in rs if r['id']==repair or (not repair and original and key(original)==key(r['original']))),None)
+    return page(req,'rules',focus=focus,ms=ms,rs=rs,original=original,source_unit=source_unit,mid=mid,repair=repair)
 @app.post('/rules',dependencies=[Depends(auth),Depends(csrf)])
 def rule_save(req:Request,original:str=Form(...),material_id:int=Form(...),source_unit:str=Form(''),multiplier:str=Form(...),use:str=Form(...),replace:str=Form('')):
     try:
@@ -254,7 +262,8 @@ def slip_detail(req:Request,i:int,duplicate:int=0):
                     try:preview[r['id']]=resolve(c,r)
                     except ValueError:preview[r['id']]={'status':'환산 확인 필요'}
         total=sum((r['amount'] for r in ls),Decimal(0));applied=Decimal(0) if s['cancelled'] else sum((r['amount'] for r in ls if r['status']=='입력완료'),Decimal(0))
-    return page(req,'slip',s=s,ls=ls,preview=preview,duplicate=duplicate,total=total,applied=applied,shown_total=total if hidden else s['total'],check_total=not hidden)
+        ms=get_materials(c) if preview else []
+    return page(req,'slip',ms=ms,s=s,ls=ls,preview=preview,duplicate=duplicate,total=total,applied=applied,shown_total=total if hidden else s['total'],check_total=not hidden)
 @app.post('/slips/{i}/process',dependencies=[Depends(auth),Depends(csrf)])
 def slip_process(req:Request,i:int,mode:str=Form('pending'),confirm:str=Form('')):
     try:
@@ -295,7 +304,7 @@ def pending(req:Request,selected:int|None=None,applied:int|None=None,excluded:in
         missing_by_id={m['id']:m for m in missing}
         alias_ids=dict(c.execute(select(aliases.c.name_key,aliases.c.material_id)).all())
         rule_map={rule.name_key:rule for rule in c.execute(
-            select(rules,materials.c.name.label('material_name')).outerjoin(materials)
+            select(rules,materials.c.name.label('material_name'),materials.c.unit.label('base')).outerjoin(materials)
         ).mappings()}
         covered=set()
         pending_rows=[]
@@ -406,7 +415,7 @@ def record_page(req:Request,start:str='',end:str='',mid:int=0,offset:int=0,corre
         cond=conditions(start,end,mid);offset=max(0,offset)
         with engine.connect() as c:
             ms=get_materials(c);rs=c.execute(select(records,materials.c.name,materials.c.unit,materials.c.display_unit,materials.c.display_factor,lines.c.quantity.label('source_quantity'),lines.c.unit.label('source_unit'),lines.c.manual_quantity,lines.c.converted_quantity.label('baseline_quantity')).select_from(record_source()).where(*cond).order_by(records.c.day.desc(),records.c.id.desc()).offset(offset).limit(100)).mappings().all();n=c.execute(select(func.count()).select_from(records).where(*cond)).scalar()
-        return page(req,'records',rs=rs,ms=ms,n=n,start=start,end=end,mid=mid,offset=offset,corrected=corrected)
+        return page(req,'records',presets=presets_for(datetime.now(ZoneInfo('Asia/Seoul')).date(),'records'),rs=rs,ms=ms,n=n,start=start,end=end,mid=mid,offset=offset,corrected=corrected)
     except Exception as e:return err(req,e)
 @app.post('/records/{record_id}/quantity',dependencies=[Depends(auth),Depends(csrf)])
 def record_quantity(req:Request,record_id:int,actual_quantity:str=Form(''),mode:str=Form('save'),start:str=Form(''),end:str=Form(''),mid:int=Form(0),offset:int=Form(0)):
@@ -420,17 +429,27 @@ def record_quantity(req:Request,record_id:int,actual_quantity:str=Form(''),mode:
     except Exception as e:return err(req,e)
 
 @app.get('/export.xlsx',dependencies=[Depends(auth)])
-def export(start:str='',end:str='',mid:int=0):
+def export(start:str='',end:str='',mid:int=0,analysis:int=0):
     try:cond=conditions(start,end,mid)
     except ValueError as e:raise HTTPException(400,str(e))
-    w=Workbook(write_only=True);s=w.create_sheet('매입기록');s.append(['매입일','원물번호','상품명','기존품명','기록수량','매입총액','단가(기존값)','계산단가','기록단위','매입량 표시단위','표시단위당 수량','표시 매입량'])
+    w=Workbook(write_only=True)
+    if analysis:
+        if not start or not end:raise HTTPException(400,'조회 기간을 입력하세요.')
+        with engine.connect() as c:
+            ms=get_materials(c)
+            data=collect(c,ms,day(start),day(end),mid)
+            if mid and not data:raise HTTPException(400,'원물을 확인하세요.')
+            report(w,[r for r in data if r['daily']],start,end,data[0]['name'] if mid else '전체')
+        s=w['매입 상세내역']
+    else:s=w.create_sheet('매입기록')
+    s.append(['매입일','원물번호','상품명','기존품명','기록수량','매입총액','단가(기존값)','계산단가','기록단위','매입량 표시단위','표시단위당 수량','표시 매입량'])
     def won_cell(v):
         cell=WriteOnlyCell(s,value=v);cell.number_format='#,##0"원"';return cell
     def safe(v):return "'"+v if isinstance(v,str) and v.startswith(('=','+','-','@')) else v
     with engine.connect() as c:
         for r in c.execute(select(records,materials.c.name,materials.c.unit,materials.c.display_unit,materials.c.display_factor,lines.c.quantity.label('source_quantity'),lines.c.unit.label('source_unit'),lines.c.manual_quantity,lines.c.converted_quantity.label('baseline_quantity')).select_from(record_source()).where(*cond).order_by(records.c.day,records.c.id)).mappings():
             s.append([str(r['day']),code(r['material_id']),safe(r['name']),safe(r['original_name']),r['quantity'],won_cell(r['amount']),won_cell(r['original_price']),won_cell(cost_price(r['amount'],r['quantity'])),safe(r['unit']),safe(r['display_unit'] or r['unit']),r['display_factor'] or 1,row_display_qty(r)])
-    b=io.BytesIO();w.save(b);b.seek(0);return StreamingResponse(b,media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',headers={'Content-Disposition':'attachment; filename="purchase-records.xlsx"'})
+    b=io.BytesIO();w.save(b);b.seek(0);return StreamingResponse(b,media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',headers={'Content-Disposition':'attachment; filename="purchase-records.xlsx"' if not analysis else f'attachment; filename="purchase-analysis-{mid}-{start}-{end}.xlsx"'})
 @app.get('/backup',dependencies=[Depends(auth)])
 def backup(req:Request):return page(req,'backup')
 @app.get('/backup.json',dependencies=[Depends(auth)])
@@ -449,3 +468,67 @@ def api_prices(start:str,end:str,mid:int=0,offset:int=0,limit:int=1000):
     with engine.connect() as c:
         g=select(records.c.day,records.c.material_id,materials.c.name,materials.c.unit,materials.c.display_unit,materials.c.display_factor,func.sum(records.c.quantity).label('q'),func.sum(records.c.amount).label('a'),*display_aggregates()).select_from(record_source()).where(*cond).group_by(records.c.day,records.c.material_id,materials.c.name,materials.c.unit,materials.c.display_unit,materials.c.display_factor).order_by(records.c.day,records.c.material_id).offset(max(0,offset)).limit(min(5000,max(1,limit)))
         return [{'day':str(r.day),'id':code(r.material_id),'name':r.name,'quantity':str(r.q),'amount':str(r.a),'unit_price':str(r.a/r.q) if r.q else None,'unit':r.unit,'cost_unit':r.unit,'cost_factor':'1','cost_quantity':str(r.q),'cost_unit_price':str(cost_price(r.a,r.q)) if r.q else None,'record_unit':r.unit,'display_unit':r.display_unit or r.unit,'display_factor':str(r.display_factor or 1),'display_quantity':str(grouped_display_qty(r._mapping,r.display_factor))} for r in c.execute(g)]
+
+from .analysis import collect, report
+
+def presets_for(today,kind):
+    prev=today-timedelta(days=1)
+    if kind=='prices':
+        return [(f'최근 {n}일',today-timedelta(days=n-1),today) for n in (7,30,90)]
+    return [('오늘',today,today),('어제',prev,prev),('최근 7일',today-timedelta(days=6),today),('이번 달',today.replace(day=1),today)]
+
+@app.get('/',dependencies=[Depends(auth)])
+@app.get('/prices',dependencies=[Depends(auth)])
+def overview(req:Request,start:str|None=None,end:str|None=None,mid:int=0,period:str='',offset:int=0,size:int=10):
+    today=datetime.now(ZoneInfo('Asia/Seoul')).date()
+    single=bool(mid or req.url.path=='/prices')
+    kind='prices' if single else 'overview'
+    try:
+        if period=='all' or (start==end==''):
+            return home(req,start,end,mid,offset,period)
+        days={'today':1,'7d':7,'30d':30}.get(period,30 if single else 1)
+        hi=day(end) if end else today
+        lo=day(start) if start else hi-timedelta(days=days-1)
+        if period=='month':lo=today.replace(day=1)
+        if lo>hi:raise ValueError('조회 시작일이 종료일 이후입니다.')
+        with engine.connect() as c:
+            ms=get_materials(c)
+            if single and not mid and ms:mid=ms[0]['id']
+            if mid and not any(m['id']==mid for m in ms):raise ValueError('등록된 원물을 선택하세요.')
+            rows=collect(c,ms,lo,hi,mid)
+            pending,unposted=c.execute(select(func.count(),func.sum(lines.c.amount)).select_from(lines.join(slips)).where(
+                slips.c.cancelled==False,visible_line(),lines.c.status.not_in(['입력완료','미사용제외','음수제외']))).one()
+        item=rows[0] if single and rows else None
+        daily=item['daily'] if item else []
+        size=size if size in (10,20,50,100) else 10
+        offset=min(max(0,offset//size*size),max(0,(len(daily)-1)//size*size))
+        plot=[dict(d=str(r['day']),a=float(r['a']),q=float(r['q']),v=float(r['v'])) for r in daily if r['q']]
+        movers=sorted([r for r in rows if r['delta']],key=lambda r:-abs(r['delta']))
+        return page(req,kind,ms=ms,start=lo,end=hi,mid=mid,span=(hi-lo).days+1,
+                    presets=presets_for(today,kind),item=item,plot=plot,offset=offset,size=size,n=len(daily),
+                    daily=daily[::-1][offset:offset+size],pending=pending,unposted=unposted or 0,
+                    total=sum(r['a'] for r in rows),count=len(rows),movers=movers,
+                    amount_top=sorted(rows,key=lambda r:-r['a'])[:10],qty_top=sorted(rows,key=lambda r:-r['v'])[:10],
+                    detail_start=lo if lo!=hi else date.fromordinal(max(1,hi.toordinal()-29)))
+    except Exception as e:return err(req,e)
+
+@app.post('/slips/{i}/line/{line_id}',dependencies=[Depends(auth),Depends(csrf)])
+def post_line(req:Request,i:int,line_id:int,material_id:int=Form(...),multiplier:str=Form(...),
+              scope:str=Form(...),confirm:str=Form('')):
+    try:
+        if confirm!='yes' or scope not in ('once','future'):raise ValueError('적용 범위와 품목을 확인하세요.')
+        with engine.begin() as c:
+            serialize(c)
+            s=c.execute(select(slips).where(slips.c.id==i)).mappings().one()
+            r=c.execute(select(lines).where(lines.c.id==line_id,lines.c.slip_id==i,visible_line())).mappings().one()
+            if s['legacy'] or s['cancelled'] or r['status'] in ('입력완료','미사용제외') or r['manual_quantity'] is not None or c.execute(select(records.c.id).where(records.c.line_id==line_id)).first():
+                raise ValueError('반영할 수 없는 품목입니다. 전표 상태를 확인하세요.')
+            name=c.execute(select(materials.c.name).where(materials.c.id==material_id)).scalar_one()
+            m=number(multiplier,True)
+            out=resolve_rule(r,dict(material_id=material_id,unit=r['unit'],multiplier=m,active=True),name)
+            if out['status']!='입력완료':raise ValueError(out['status'])
+            if scope=='future':save_rule(c,r['original'],material_id,r['unit'],m,True,True)
+            apply_line(c,s,r,out)
+            log(c,'명세서 품목 반영',dict(line_id=line_id,scope=scope,**out))
+        return go(f'/slips/{i}')
+    except Exception as e:return err(req,e)

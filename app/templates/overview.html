@@ -1,0 +1,54 @@
+{% macro move(x) %}{% if x is none or x is undefined %}—{% elif x|round(1)==0 %}<small>변동 없음</small>{% else %}<b class="{{'red' if x>0 else 'blue'}}">{{'↑' if x>0 else '↓'}} {{(x|abs|percent_label).lstrip('+')}}</b>{% endif %}{% endmacro %}
+{% set single=view=='prices' %}
+{% set query='start='~start~'&end='~end~'&mid='~mid %}
+<div class="head"><div><h1>{{'상품별 단가' if single else '매입 현황'}}</h1>
+<p class="sub">{% if single %}<a href="/?start={{start}}&end={{end}}">‹ 매입 현황</a>　{% endif %}{{start}} ~ {{end}}{% if not single %} · 반영 완료된 매입 기준{% endif %}</p></div>
+{% if not single %}<a class="primary" href="/upload">＋ 명세서 등록</a>{% endif %}</div>
+{% if single and not ms %}<section>등록된 원물이 없습니다. <a href="/materials">원물 등록 ›</a></section>{% else %}
+<section class="period">
+<form method="get" id="range">
+{% if single %}<div class="bar">{{picker(ms,'mid',mid)}}</div>{% endif %}
+<div class="tools"><div class="tabs">
+{% set ns=namespace(custom=true) %}
+{% for label,a,b in presets %}{% if a==start and b==end %}{% set ns.custom=false %}{% endif %}
+<a class="{{'on' if a==start and b==end}}" href="?start={{a}}&end={{b}}&mid={{mid}}">{{label}}</a>{% endfor %}
+<button type="button" data-dates class="{{'on' if ns.custom}}">직접 선택</button></div>
+<button type="button" class="text" data-open="excel">↓ 엑셀 다운로드</button></div>
+<div class="ctrl" id="dates" {% if not ns.custom %}hidden{% endif %}><input type="date" aria-label="시작일" name="start" value="{{start}}" required> ~ <input type="date" name="end" aria-label="종료일" value="{{end}}" required><button class="primary">조회</button></div>
+</form></section>
+<dialog id="excel"><div class="tools bar"><h2>엑셀 다운로드</h2><button data-close>닫기</button></div>
+<p>{{item.name if single else '전체 원물'}} · {{start}} ~ {{end}}</p>
+<p class="sub bar">조회 기간의 모든 페이지가 포함됩니다.</p>
+<a class="primary file" href="/export.xlsx?{{query}}&analysis=1">분석용 엑셀 · 5개 시트</a>
+<a class="file" href="/export.xlsx?{{query}}">기존 매입기록 · 12개 열</a></dialog>
+{% if not single %}
+<div class="cards">
+<div class="card"><div class="label">총매입금액</div><div class="big">{{(total|money)[:-1]}}<small>원</small></div></div>
+<div class="card"><div class="label">매입한 원물</div><div class="big">{{count|num}}<small>종</small></div></div>
+<a href="/pending" class="card {{'red' if pending}}"><div class="label">확인할 항목</div><div class="big">{{pending|num}}<small>건</small></div><small>전체 기간{% if pending %} · 미반영 {{unposted|money}}{% endif %}</small></a></div>
+{% if not count %}<section>조회 기간에 매입 내역이 없습니다.</section>{% else %}
+<div class="ranks">
+{% for title,rows,k,note in [('매입금액',amount_top,'a','금액 · 전체 비중'),('매입량',qty_top,'v','표시 수량순 · 단위 혼합')] %}
+<section><div class="tools"><h2>{{title}} TOP 10</h2><small>{{note}}</small></div>
+{% for r in rows %}<a class="rank" href="/prices?mid={{r.id}}&start={{detail_start}}&end={{end}}"><small>{{'%02d'|format(loop.index)}}</small>
+<span>{{r.name}}<i><b style="width:{{(100*r[k]/rows[0][k])|round(2) if rows[0][k] else 0}}%"></b></i></span>
+<span>{% if k=='v' %}{{r.v|quantity_label(r.du or '(단위 미확인)')}}{% else %}{{r.a|money}} <small>{{(r.a*100/total)|round(1) if total else 0}}%</small>{% endif %}</span></a>{% endfor %}</section>{% endfor %}</div>
+<section><div class="tools"><h2>단가 변동</h2><small>{{'원물별 직전 매입일 평균단가 대비' if span==1 else '직전 '~span~'일 가중평균 대비'}}</small></div>
+<div class="cols">{% for title,sign in [('상승',1),('하락',-1)] %}<div class="chip {{'red' if sign==1 else 'blue'}}"><b>단가 {{title}} TOP 3</b>
+{% for r in movers if r.delta*sign>0 %}{% if loop.index<=3 %}<div class="tools tight"><a href="/prices?mid={{r.id}}&start={{detail_start}}&end={{end}}">{{r.name}} ›</a>{{move(r.delta)}}</div>{% endif %}{% else %}<p class="sub">해당 품목 없음</p>{% endfor %}</div>{% endfor %}</div></section>
+{% endif %}
+{% else %}
+<section class="price-set">
+{% for title,r in [('최근 매입단가',item.last),('직전 매입단가',item.previous),('최근 7일 평균',item.windows[7]),('최근 30일 평균',item.windows[30])] %}
+<div><div class="label">{{title}}</div><div class="val"><strong>{% if r and r.p is not none %}{{(r.p|money)[:-1]}}<small>원{{'/'~item.u if item.u}}</small>{% else %}—{% endif %}</strong>
+{% if r and r.v %}<span class="qty">{{'총 ' if loop.index>2}}{{r.v|quantity_label(item.du)}}</span>{% endif %}</div>
+<small>{% if loop.index>2 %}실제 매입 {{r.count}}일{% elif r %}{{r.day}}　{% if loop.first %}{{move(r.delta)}}{% endif %}{% endif %}</small></div>{% endfor %}</section>
+{% if not n %}<section>조회 기간에 매입한 기록이 없습니다. 위 비교값은 종료일 기준입니다.</section>{% else %}
+<div class="tip period-note">{% if item.diff is not none %}<b>최근 매입단가는 선택한 {{span}}일 평균({{item.p|price_label(item.u)}}){% if item.diff|round(1)==0 %}과 같습니다.{% else %}보다 {{(item.diff|abs|percent_label).lstrip('+')}} {{'높습니다' if item.diff>0 else '낮습니다'}}.{% endif %}</b>{% endif %}
+<small>{{span}}일간 매입일 평균단가　최저 {{item.low|money}}　·　최고 {{item.high|money}}</small></div>
+{% if plot %}<div id="plot" data-rows='{{plot|tojson}}' data-unit="{{item.u}}" data-display="{{item.du}}"></div>{% endif %}
+<section><h2 class="bar">매입일별 내역</h2><div class="scroll"><table><thead><tr><th>매입일</th><th>매입량</th><th>평균단가</th><th>직전 대비</th><th>매입금액</th></tr></thead>
+<tbody>{% for r in daily %}<tr><td>{{r.day}}</td><td>{{r.v|quantity_label(item.du)}}</td><td>{{r.p|price_label(item.u)}}</td><td>{{move(r.delta)}}</td><td>{{r.a|money}}</td></tr>{% endfor %}</tbody></table></div>
+<div class="flex pager"><small>총 {{n}}일 · {{offset+1}}–{{[offset+size,n]|min}}</small><select id="size" aria-label="표시 건수">{% for v in [10,20,50,100] %}<option value="{{v}}" {{'selected' if size==v}}>{{v}}개씩</option>{% endfor %}</select>
+{% if offset %}<a href="?{{query}}&size={{size}}&offset={{offset-size}}">‹ 이전</a>{% endif %}{% if offset+size<n %}<a href="?{{query}}&size={{size}}&offset={{offset+size}}">다음 ›</a>{% endif %}</div></section>
+{% endif %}{% endif %}{% endif %}

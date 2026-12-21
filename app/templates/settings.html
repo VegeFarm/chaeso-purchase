@@ -1,0 +1,31 @@
+{% set mat=view=='materials' %}
+<div class="vhead"><div><h1>{{'원물관리' if mat else '상품 연결·환산규칙'}}</h1>
+<p class="muted">{{'평균단가를 계산할 단위와 매입량을 보여줄 단위를 정합니다.' if mat else '명세서에 적힌 품명을 원물과 연결하고 기록수량을 계산합니다.'}}</p></div>
+{% if focus %}<a class="btn" href="?new=1">＋ {{'원물' if mat else '규칙'}} 등록</a>{% else %}<button data-open="edit">＋ {{'원물' if mat else '규칙'}} 등록</button>{% endif %}</div>
+<dialog id="edit" class="editor" {% if focus or original or request.query_params.get('new') %}data-auto{% endif %}>
+<div class="vhead"><h2>{{'원물' if mat else '환산규칙'}} {{'수정' if focus else '등록'}}</h2><button type="button" class="alt" data-close>닫기</button></div>
+<datalist id="units">{% for u in ['kg','100g','g','BOX','통','단','개','팩','봉','EA','망','묶음'] %}<option value="{{u}}">{% endfor %}</datalist>
+<div class="setup">
+<div><form method="post" action="{{('/materials/'~focus.id if focus else '/materials') if mat else '/rules'}}" class="entry">{{token()}}
+{% if mat %}
+<small>{{rm(focus.id) if focus else '저장 시 고유번호 자동 발급'}}</small>
+<div><label>표시될 상품명</label><input name="material_name" value="{{focus.name if focus else ''}}" required></div>
+<div><label>기록단위</label><input list="units" name="base_unit" maxlength="50" value="{{focus.unit or '' if focus else ''}}" {% if focus and focus.unit and focus.id in locked %}readonly title="매입기록 또는 연결 규칙이 있어 고정됩니다."{% endif %}></div>
+<div><label>매입량 표시단위</label><input list="units" name="display_unit" maxlength="50" value="{{focus.display_unit or '' if focus else ''}}" placeholder="기록단위와 동일"></div>
+<div><label>표시단위당 수량</label><input name="display_factor" inputmode="decimal" value="{{focus.display_factor|num if focus and focus.display_factor else ''}}"></div>
+<small>표시 설정은 과거 내역에도 적용됩니다.</small>
+{% else %}
+{% if focus %}<input type="hidden" name="replace" value="yes">{% endif %}
+<div><label>원본품명</label><input name="original" value="{{focus.original if focus else original}}" required {{'readonly' if focus}}></div>
+<div><label>연결 원물</label>{{picker(ms,'material_id',focus.material_id if focus else mid)}}</div>
+<div><label>원본단위</label><input name="source_unit" list="units" value="{{focus.unit if focus else source_unit}}" placeholder="제한 없음"></div>
+<div><label data-factor>환산수량</label><input name="multiplier" inputmode="decimal" value="{{focus.multiplier|num if focus else 1}}" required></div>
+<div><label>사용 여부</label><select name="use"><option>사용</option><option {{'selected' if focus and not focus.active}}>미사용</option></select></div>
+{% endif %}
+<button>저장</button></form></div>
+<div class="preview"><h2>미리보기</h2><div data-result aria-live="polite"></div></div></div></dialog>
+<section class="scroll" data-table-search><input type="search" class="searchbox" data-row-search placeholder="{{'표시 상품명 검색' if mat else '원본품명 또는 연결 원물 검색'}}"><p data-row-status hidden>검색 결과 없음</p>
+<table class="{{'materials-table' if mat}}"><thead><tr>{% for h in (['표시 상품명','기록단위','매입량 표시단위','표시단위당 수량','관리'] if mat else ['원본품명','연결 원물','원본단위','환산수량','상태','관리']) %}<th>{{h}}</th>{% endfor %}</tr></thead><tbody>
+{% if mat %}{% for m in ms %}<tr data-search-row="{{m.name}}"><td><b>{{m.name}}</b></td><td>{{m.unit or '—'}}</td><td>{{m.display_unit or m.unit or '—'}}</td><td>{% if m.display_unit %}1 {{m.display_unit}} = {{m.display_factor|quantity_label(m.unit)}}{% else %}동일 단위{% endif %}</td><td><a href="?edit={{m.id}}">수정</a></td></tr>{% endfor %}
+{% else %}{% for r in rs %}<tr id="rule-{{r.id}}" data-search-row="{{r.original}} {{r.material_name or ''}}"><td><b>{{r.original}}</b></td><td>{{r.material_name or '연결 원물 없음'}}</td><td>{{r.unit or '제한 없음'}}</td><td>{{r.multiplier|num}}{% if r.base and normalize_unit(r.base)!=normalize_unit(r.unit) %}({{r.base}}){% endif %}</td><td><span class="{{'state-use' if r.active else 'state-unused'}}">{{'사용' if r.active else '미사용'}}</span></td><td><a href="?repair={{r.id}}#rule-{{r.id}}">수정</a></td></tr>{% endfor %}{% endif %}
+</tbody></table></section>

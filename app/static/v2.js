@@ -1,0 +1,97 @@
+'use strict';
+document.addEventListener('DOMContentLoaded',()=>{
+ const $=s=>document.querySelector(s);
+ document.querySelectorAll('[data-open]').forEach(b=>b.onclick=()=>document.getElementById(b.dataset.open).showModal());
+ document.querySelectorAll('[data-close]').forEach(b=>b.onclick=()=>b.closest('dialog').close());
+ $('dialog[data-auto]')?.showModal();
+ $('[data-dates]')?.addEventListener('click',()=>{
+   const el=$('#dates');
+   if($('#range'))el.hidden=!el.hidden;
+   el.querySelector('input').focus();
+ });
+ $('#size')?.addEventListener('change',e=>{
+   const url=new URL(location.href);
+   url.searchParams.set('size',e.target.value);
+   url.searchParams.delete('offset');
+   location.assign(url);
+ });
+ function suggest(select,source,input){
+   const opt=select.selectedOptions[0]?.dataset;
+   if(!opt)return;
+   input.value=source && source.trim().toUpperCase()===opt.display.toUpperCase()?Number(opt.ratio):1;
+   input.dispatchEvent(new Event('input',{bubbles:true}));
+ }
+ const rule=$('#edit form[action="/rules"]');
+ if(rule){
+   const f=rule.elements;
+   const update=()=>suggest(f.material_id,f.source_unit.value,f.multiplier);
+   f.material_id.addEventListener('chosen',update);
+   f.source_unit.addEventListener('change',update);
+ }
+ const dialog=$('#line');
+ const amount=n=>n.toLocaleString('ko-KR',{maximumFractionDigits:8});
+ const won=n=>Math.round(n).toLocaleString('ko-KR')+'원';
+ if(dialog){
+   const form=dialog.querySelector('form'), f=form.elements;
+   for(const b of document.querySelectorAll('[data-line]'))b.onclick=()=>{
+     const d=b.dataset;
+     form.action='/slips/'+form.dataset.slip+'/line/'+d.line;
+     f.material_id.onchange=null;
+     if(form.onchosen)f.material_id.removeEventListener('chosen',form.onchosen);
+     form.onchosen=()=>suggest(f.material_id,d.source,f.multiplier);
+     f.material_id.addEventListener('chosen',form.onchosen);
+     f.scope.value='once';
+     f.confirm.checked=false;
+     f.multiplier.value=d.factor;
+     f.material_id.value=d.mid;
+     f.material_id.dispatchEvent(new Event('preset'));
+     $('#origin').textContent=d.original+' · '+amount(+d.q)+' '+d.source+' · '+won(d.price);
+     function preview(e){
+       if(e?.target===f.confirm)return;
+       f.confirm.checked=false;
+       const n=Number(f.multiplier.value.replaceAll(',',''))*Number(d.q);
+       const u=f.material_id.selectedOptions[0]?.dataset.unit||'';
+       $('#conversion').textContent=f.material_id.value&&n>0&&Number.isFinite(n)?
+         amount(+d.q)+' '+d.source+' → '+amount(n)+' '+u+' 기록 · 단가 '+won(d.price/n)+(u?'/'+u:''):'연결 원물과 환산수량을 확인하세요.';
+     }
+     form.oninput=form.onchange=preview;
+     preview();dialog.showModal();
+   };
+ }
+ const box=$('#plot');
+ if(!box)return;
+ const escape=s=>s.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
+ const data=JSON.parse(box.dataset.rows),u=escape(box.dataset.unit||'단위 미설정'),du=escape(box.dataset.display||'단위 미설정');
+ const price=r=>r.a/r.q,short=d=>d.slice(5).replace('-','.'),avg=a=>a.reduce((v,r)=>v+r.a,0)/a.reduce((v,r)=>v+r.q,0);
+function graph(data){
+ const line=chartMode!==2,bars=chartMode!==1,n=data.length;
+ const mean=avg(data),values=data.map(price),low=Math.min(...values)*.94,high=Math.max(...values)*1.06||1,max=Math.max(...data.map(r=>r.v))||1;
+ const start=96,end=928,base=201,barTop=line?256:33,bottom=bars?(line?357:224):base;
+ const x=i=>start+(i+.5)*(end-start)/n,y=v=>base-(v-low)/(high-low)*(base-35),height=q=>q/max*(bottom-barTop),w=Math.min(44,540/n);
+ const ticks=(a,b,lo,hi,k)=>Array.from({length:k+1},(_,i)=>`<path d="M${start} ${a+(b-a)*i/k} H${end}" stroke="#e5ebe8"/><text class="tick" x="83" y="${a+4+(b-a)*i/k}" text-anchor="end">${amount(hi-(hi-lo)*i/k)}</text>`).join('');
+ const attrs=(r,i)=>`data-point="${i}" role="button" aria-label="${short(r.d)}　·　단가 ${won(price(r))}/${u}　·　매입량 ${amount(r.v)}${du}" `;
+ const gap=Math.ceil(n/10);
+ return `<section id="trend"><div class=tools><h2>${['매입단가와 매입량 추이','매입단가 추이','매입량 추이'][chartMode]}</h2><div class=chartMode>${['함께 보기','단가','매입량'].map((label,i)=>`<button aria-pressed="${chartMode===i}" data-mode="${i}">${label}</button>`).join('')}</div></div>
+ <div class=plotKey>${line?`<span style="color:#236745">━ 매입일 평균단가</span><span style="color:#9a682c">┄ 기간 가중평균 ${won(mean)}/${u}</span>`:''}${bars?`<span style="color:#26786e">▮ 매입량 · ${du}</span>`:''}</div>
+ <div class=scroll><svg class="chart pricePlot" style="min-width:${Math.max(590,n*15)}px" viewBox="0 0 960 ${bottom+44}" role=group aria-label="매입일별 추이">
+ ${line?`<text class="metricLabel" x="12" y="18">원/${u}</text>${ticks(35,base,low,high,4)}<path d="M96 ${y(mean)}H928" stroke="#b5854c" stroke-width="2" stroke-dasharray="7 6"/><polyline points="${values.map((v,i)=>x(i)+','+y(v)).join(' ')}" fill="none" stroke="#216a49" stroke-width="2.6"/>`:''}
+ ${bars?`<text class="metricLabel" x="12" y="${barTop-14}">${du}</text>${ticks(barTop,bottom,0,max,max%2===0?2:1)}`:''}
+ ${data.map((r,i)=>`<path class=guideLine data-point="${i}" d="M${x(i)} 32 V${bottom}"/>
+ ${bars?`<rect class=vol x="${x(i)-w/2}" y="${bottom-height(r.v)}" width="${w}" height="${height(r.v)}" rx="3" tabindex="${line?-1:0}" ${attrs(r,i)}/>`:''}
+ ${line?`<circle cx="${x(i)}" cy="${y(price(r))}" r="${n>40?3:5}" fill="white" stroke="#246747" stroke-width="2" tabindex="0" ${attrs(r,i)}/>`:''}
+ ${i===n-1||(i%gap===0&&i<=n-1-gap)?`<text x="${x(i)}" y="${bottom+27}" text-anchor="middle">${short(r.d)}</text>`:''}`).join('')}</svg></div><output id=readout aria-live="polite"></output></section>`
+}
+function readPoint(dot){
+ document.querySelectorAll('[data-point]').forEach(el=>el.classList.toggle('picked',el.dataset.point===dot.dataset.point));
+ $('#readout').textContent=dot.getAttribute('aria-label')
+}
+ let chartMode=0;
+ function draw(){
+   box.innerHTML=graph(data);
+   box.querySelectorAll('[data-mode]').forEach(b=>b.onclick=()=>{chartMode=+b.dataset.mode;draw()});
+   box.querySelectorAll('[role=button][data-point]').forEach(el=>{
+     for(const t of ['pointerenter','focus','click'])el.addEventListener(t,()=>readPoint(el));
+   });
+ }
+ draw();
+});

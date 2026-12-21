@@ -35,9 +35,12 @@
       if(form.elements.namedItem('base_unit')) {
         const base=input('base_unit'), display=input('display_unit')||base;
         const same=normalized(base)===normalized(display);
-        const n=numeric(input('display_factor')||(same?'1':''));
-        if(factor) factor.textContent=display?'1 '+display+'당 수량':'표시단위당 수량';
-        if(!base) {result.textContent='단가 기준단위를 입력하면 표시 예시가 나옵니다.';return;}
+        const field=form.elements.display_factor;
+        field.closest('div').hidden=same;
+        field.disabled=same;
+        const n=numeric((same?'':input('display_factor'))||(same?'1':''));
+        if(factor)factor.textContent='표시단위당 수량';
+        if(!base) {result.textContent='기록단위를 입력하면 표시 예시가 나옵니다.';return;}
         if(same && n!==1) {result.textContent='표시단위가 같으면 수량을 비우거나 1을 입력하세요.';return;}
         if(!valid(n)) {result.textContent='표시단위당 수량을 양수로 입력하세요.';return;}
         result.append(node('strong',same?'동일 단위 · '+base:'1 '+display+' = '+label(n,base)));
@@ -47,12 +50,15 @@
         const select=form.elements.namedItem('material_id');
         const u=select.selectedOptions[0]?.dataset.unit;
         const n=numeric(input('multiplier')), src=input('source_unit');
-        if(factor) factor.textContent=src?'1 '+src+'당 입고수량'+(u?' ('+u+')':''):'원본 1개당 환산수량';
+        if(factor)factor.textContent='환산수량'+(u&&normalized(src)!==normalized(u)?' ('+u+')':'');
         if(input('use')==='미사용'){result.textContent='미사용 규칙은 매입 반영에서 제외됩니다.';return;}
         if(!select.value){result.textContent='연결 원물을 선택하세요.';return;}
         if(!valid(n)){result.textContent='환산수량을 양수로 입력하세요.';return;}
+        const option=select.selectedOptions[0].dataset;
+        if(src && normalized(src)===normalized(option.display||'') && n!==Number(option.ratio))
+          result.append(node('small','표시 기준과 배수가 다릅니다. 실제 포장 수량을 확인하세요.'));
         line(result,'거래명세서','매입기록');
-        for(const q of [1,3,5]) line(result,label(q,src||'(단위 제한 없음)'),'→ '+label(q*n,u||'(단위 미설정)'));
+        for(const q of [1,5,10]) line(result,label(q,src||'(단위 제한 없음)'),'→ '+label(q*n,u||'(단위 미설정)'));
       }
     }
     form.addEventListener('input',update);

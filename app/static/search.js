@@ -16,7 +16,7 @@
     input.setAttribute('role','combobox');input.setAttribute('aria-autocomplete','list');input.setAttribute('aria-controls',id);input.setAttribute('aria-expanded','false');
     input.required = select.required;input.dataset.pickerSearch = '';
     list.id = id;list.className = 'picker-list';list.setAttribute('role','listbox');list.hidden = true;
-    picker.append(input);document.body.append(list);picker.classList.add('enhanced');
+    picker.append(input);(picker.closest("dialog")||document.body).append(list);picker.classList.add('enhanced');
     select.hidden = true;select.required = false;
     let visible = [], cursor = -1, composing = false, committed = select.value;
     const current = () => options.find(o => o.value === committed);
@@ -47,7 +47,7 @@
       else input.removeAttribute('aria-activedescendant');
     }
     function close() {list.hidden=true;input.setAttribute('aria-expanded','false');input.removeAttribute('aria-activedescendant');if(activePicker===control)activePicker=null;}
-    function choose(option) {committed=option.value;showValue();close();}
+    function choose(option) {committed=option.value;showValue();close();select.dispatchEvent(new Event('chosen'));if(select.form?.id==="range")select.form.requestSubmit();}
     function render(query) {
       if(activePicker && activePicker!==control)activePicker.close();
       activePicker=control;visible=options.filter(o=>matches(o.name,query));cursor=-1;list.replaceChildren();
@@ -75,6 +75,7 @@
       if(e.key==='Enter'&&!list.hidden){e.preventDefault();const option=visible[cursor]||validate()||(visible.length===1?visible[0]:null);if(option)choose(option);else input.reportValidity();}
     });
     input.addEventListener('blur',()=>{const exact=validate();if(exact){committed=exact.value;showValue();}close();});
+    select.addEventListener('preset',()=>{committed=select.value;showValue();});
     showValue();
   }
   document.addEventListener('pointerdown',e=>{if(activePicker&&!activePicker.picker.contains(e.target)&&!activePicker.list.contains(e.target))activePicker.close();});

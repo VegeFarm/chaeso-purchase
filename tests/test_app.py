@@ -29,7 +29,7 @@ def test_full():
         client.auth=('admin','test-password-1234')
         for path in ['/','/materials','/rules','/upload','/slips','/pending','/records','/backup']:
             r=client.get(path);assert r.status_code==200,(path,r.text)
-        assert client.get('/prices').status_code==404
+        assert client.get('/prices').status_code==200
         assert client.get('/import').status_code==404
         assert client.post('/import',data={'csrf':TOKEN}).status_code==404
         assert '기존 데이터 이전' not in client.get('/').text
@@ -90,7 +90,7 @@ def test_display_and_search():
             assert "script-src 'self'" in r.headers['content-security-policy']
             soup=BeautifulSoup(r.text,'html.parser')
             if path=='/materials':
-                names=[r.select('td')[1].get_text() for r in soup.select('.materials-table tbody tr')]
+                names=[r.select('td')[0].get_text() for r in soup.select('[data-table-search] tbody tr')]
             else:
                 picker_select=soup.select_one('[data-material-picker] select')
                 assert picker_select is not None
@@ -120,7 +120,7 @@ def test_dashboard_period_and_product():
             b=add_material(c,'대시보드바질','kg');g=add_material(c,'대시보드고수','단')
             c.execute(insert(records),[dict(day=date(2031,1,d),material_id=i,original_name='검증',quantity=q,amount=a,source_key=f'dash-test:{k}') for k,(d,i,q,a) in enumerate([(1,b,2,2000),(1,b,3,6000),(3,b,5,15000),(4,g,9,9000),(5,b,1,99999)])])
         def page(params=None):
-            r=client.get('/',params=params);assert r.status_code==200
+            r=client.get('/classic',params=params);assert r.status_code==200
             return BeautifulSoup(r.text,'html.parser')
         def metric(s,key):return s.select_one(f'[data-summary={key}]').get_text(strip=True)
         s=page({'start':'2031-01-01','end':'2031-01-04','mid':b})
@@ -149,7 +149,7 @@ def test_dashboard_period_and_product():
         assert [Decimal(r['amount']) for r in chart['day']]==[8000,15000,9000]
         assert Decimal(chart['month'][0]['amount'])==32000
         assert all(r['qty'] is None and r['avg'] is None for r in chart['day'])
-        assert not s.select('main a[href="/upload"]') and not s.select('aside a[href="/prices"]')
+        assert not s.select('main a[href="/upload"]') and s.select('aside a[href="/prices"]')
         assert s.select_one('aside a[href="/upload"]')
         assert [r['data-summary'] for r in s.select('[data-summary]')]==['qty','avg','amount']
         s=page({'start':'2031-01-01','end':'2031-01-01','mid':b});assert metric(s,'amount')=='8,000원'
@@ -172,13 +172,13 @@ def test_rank_limit_and_unpaged_chart():
             c.execute(insert(records),[dict(day=start,material_id=i,original_name='검증',quantity=12-k,amount=100*(k+1),source_key=f'rank:{k}') for k,i in enumerate(ids)])
             c.execute(insert(records),[dict(day=start+timedelta(days=d),material_id=ids[0],original_name='검증',quantity=1,amount=10,source_key=f'chart:{d}') for d in range(1,106)])
         params={'start':str(start),'end':str(start)}
-        s=BeautifulSoup(client.get('/',params=params).text,'html.parser')
+        s=BeautifulSoup(client.get('/classic',params=params).text,'html.parser')
         assert len(s.select('#rank-a li a'))==len(s.select('#rank-q li a'))==10
         assert s.select_one('#rank-a li a').get_text()=='순위검증11'
         assert s.select_one('#rank-q li a').get_text()=='순위검증00'
         assert s.select('#rank-q .rank-value')[0].get_text(strip=True)=='12 (단위 미확인)'
         params.update(end=str(start+timedelta(days=105)),mid=ids[0],offset=100)
-        s=BeautifulSoup(client.get('/',params=params).text,'html.parser')
+        s=BeautifulSoup(client.get('/classic',params=params).text,'html.parser')
         assert len(s.select('#dashboard-daily tbody tr'))==6
         chart=json.loads(s.select_one('#dashboard-chart')['data-chart'])
         assert len(chart['day'])==106
@@ -203,14 +203,14 @@ def test_removed_cost_conversion_uses_record_unit_everywhere():
         page=BeautifulSoup(client.get('/materials').text,'html.parser')
         assert not page.select('[name=cost_unit], [name=cost_factor]')
         assert '단가계산 단위' not in page.text and '단가 환산수량' not in page.text
-        s=BeautifulSoup(client.get('/',params=params).text,'html.parser')
+        s=BeautifulSoup(client.get('/classic',params=params).text,'html.parser')
         assert [s.select_one(f'[data-summary={k}]').get_text(strip=True) for k in ['qty','avg','amount']]==['12 BOX','2,458원/통','354,000원']
         chart=json.loads(s.select_one('#dashboard-chart')['data-chart'])
         for grain in ('day','week','month'):
             assert all(x['avg_label'].endswith('/통') for x in chart[grain])
         assert Decimal(chart['day'][0]['avg'])==2500 and Decimal(chart['month'][0]['qty'])==12
         assert Decimal(chart['month'][0]['avg']).quantize(Decimal('.01'))==Decimal('2458.33')
-        s=BeautifulSoup(client.get('/',params={**params,'mid':0}).text,'html.parser')
+        s=BeautifulSoup(client.get('/classic',params={**params,'mid':0}).text,'html.parser')
         assert '12 BOX' in s.select_one('#rank-q').get_text() and '2,458원/통' in s.select_one('#dashboard-products').get_text()
         assert '2,500원/통' in client.get('/records',params=params).text
         api=client.get('/api/v1/daily-prices',params=params).json()[0]
@@ -300,7 +300,7 @@ def test_record_display_and_cost_units_independent():
     with TestClient(app) as client:
         client.auth=('admin','test-password-1234')
         with engine.begin() as c:
-            i=add_material(c,'표시검증라디치오','BOX')
+            i=add_material(c,'표시검증라디치오','통')
             j=add_material(c,'표시검증기타','kg')
             c.execute(insert(records),[dict(day=date(2038,1,d),material_id=i,original_name='과거',quantity=q,amount=a,source_key=f'display-unit:{d}') for d,q,a in [(11,96,48000),(14,120,40000),(15,108,42000)]])
             c.execute(insert(records).values(day=date(2038,1,15),material_id=j,original_name='기타',quantity=30,amount=20000,source_key='display-unit:other'))
@@ -308,13 +308,13 @@ def test_record_display_and_cost_units_independent():
         edit={'csrf':TOKEN,'material_name':'표시검증라디치오','base_unit':'통','display_unit':'BOX','display_factor':'12','cost_unit':'','cost_factor':''}
         assert client.post(f'/materials/{i}',data=edit).url.path=='/materials'
         params={'start':'2038-01-11','end':'2038-01-15','mid':i}
-        s=BeautifulSoup(client.get('/',params=params).text,'html.parser')
+        s=BeautifulSoup(client.get('/classic',params=params).text,'html.parser')
         assert [s.select_one(f'[data-summary={k}]').get_text(strip=True) for k in ['qty','avg','amount']]==['27 BOX','401원/통','130,000원']
         chart=json.loads(s.select_one('#dashboard-chart')['data-chart'])
         assert Decimal(chart['month'][0]['qty'])==27 and Decimal(chart['month'][0]['avg']).quantize(Decimal('.01'))==Decimal('401.23')
         assert '9 BOX' in s.select_one('#dashboard-daily').get_text()
         assert not s.select('#dashboard-products')
-        ranks=BeautifulSoup(client.get('/',params={**params,'mid':0}).text,'html.parser').select('#rank-q li')
+        ranks=BeautifulSoup(client.get('/classic',params={**params,'mid':0}).text,'html.parser').select('#rank-q li')
         assert '표시검증기타' in ranks[0].get_text() and '27 BOX' in ranks[1].get_text()
         assert '108 통' not in client.get('/records',params=params).text and '9 BOX' in client.get('/records',params=params).text  # storage quantity hidden in legacy row
         api=client.get('/api/v1/daily-prices',params=params).json()[0]
@@ -332,7 +332,7 @@ def test_record_display_and_cost_units_independent():
         assert Decimal(api['quantity'])==24 and Decimal(api['display_quantity'])==2 and Decimal(api['cost_unit_price'])==500
         # Clear the optional display settings without changing stored quantities.
         client.post(f'/materials/{i}',data={**edit,'display_unit':'','display_factor':''})
-        assert '324 통' in client.get('/',params=params).text
+        assert '324 통' in client.get('/classic',params=params).text
 
 
 def test_v14_migration_preserves_existing_cost_settings(tmp_path,monkeypatch):
@@ -375,7 +375,7 @@ def test_variable_box_quantity_correction_and_restore():
         b,rid2=upload('VARIABLE-11','2039-01-11','가변 고수',3,'BOX',90000)
         params=dict(start='2039-01-10',end='2039-01-11',mid=i)
         def totals(expected):
-            soup=BeautifulSoup(client.get('/',params=params).text,'html.parser')
+            soup=BeautifulSoup(client.get('/classic',params=params).text,'html.parser')
             assert [soup.select_one(f'[data-summary={k}]').get_text(strip=True) for k in ['qty','avg','amount']]==expected
             return soup
         totals(['6 박스','3,000원/단','180,000원'])
@@ -386,7 +386,7 @@ def test_variable_box_quantity_correction_and_restore():
         chart=json.loads(soup.select_one('#dashboard-chart')['data-chart'])
         assert Decimal(chart['month'][0]['qty'])==6 and Decimal(chart['month'][0]['avg'])==3750
         assert '3 박스' in soup.select_one('#dashboard-daily').get_text()
-        rank=BeautifulSoup(client.get('/',params={**params,'mid':0}).text,'html.parser').select_one('#rank-q').get_text()
+        rank=BeautifulSoup(client.get('/classic',params={**params,'mid':0}).text,'html.parser').select_one('#rank-q').get_text()
         assert '6 박스' in rank
         api=client.get('/api/v1/daily-prices',params=params).json()[-1]
         assert Decimal(api['quantity'])==18 and Decimal(api['display_quantity'])==3 and Decimal(api['cost_unit_price'])==5000
@@ -462,7 +462,7 @@ def test_v17_connection_checks_and_registration():
         assert s.select_one('[data-count=orphan-rules]').text=='0건'
         link=s.select_one(f'#pending-lines a[href="/rules?mid={missing}"]')
         assert link is not None
-        form=BeautifulSoup(client.get(link['href']).text,'html.parser').select_one('main section form')
+        form=BeautifulSoup(client.get(link['href']).text,'html.parser').select_one('main dialog form')
         assert form.select_one('select[name=material_id] option[selected]')['value']==str(missing)
         assert form.select_one('input[name=original]')['value']==''
         assert client.post('/rules',data={'csrf':TOKEN,'original':'연결검증 등록 원본','material_id':missing,'multiplier':'1','use':'사용'}).url.path=='/rules'
@@ -494,8 +494,8 @@ def test_v17_orphan_detection_and_repair_link(tmp_path,monkeypatch):
         s=BeautifulSoup(client.get('/pending').text,'html.parser')
         assert s.select_one('[data-count=orphan-rules]').text=='1건'
         link=s.select_one('#orphan-rules a')['href']
-        row=BeautifulSoup(client.get(link).text,'html.parser').select_one(f'#rule-{rid}')
-        assert row.select_one('details[open]') is not None
+        row=BeautifulSoup(client.get(link).text,'html.parser').select_one('dialog[data-auto]')
+        assert row.select_one('[name=original]')['value']=='연결끊긴규칙'
         assert row.select_one('input[name=replace]')['value']=='yes'
         # Repair via the existing rule domain operation (same transaction semantics).
         with e.begin() as c:save_rule(c,'연결끊긴규칙',good,'BOX',12,True,True)
@@ -640,10 +640,11 @@ def test_v19_material_table_and_alias_preservation():
         assert '이전 품명 연결' not in soup.text and '등록된 별칭' not in soup.text
         assert client.post('/aliases',data={'csrf':TOKEN,'old_name':'금지별칭','material_id':mid}).status_code==404
         table=soup.select_one('.materials-table')
-        assert [x.text for x in table.select('thead th')]==['고유번호','원물명','기록단위','매입량 표시단위','표시단위당 수량','수정']
+        assert [x.text for x in table.select('thead th')]==['표시 상품명','기록단위','매입량 표시단위','표시단위당 수량','관리']
         row=table.select_one('tr[data-search-row=표개선원물]')
-        assert [x.text for x in row.select('td')[:5]]==[code(mid),'표개선원물','통','BOX','12']
-        assert row.select_one('details').get('open') is None
+        assert [x.text for x in row.select('td')[:4]]==['표개선원물','통','BOX','1 BOX = 12 통']
+        row=BeautifulSoup(client.get(f'/materials?edit={mid}').text,'html.parser').select_one('dialog[data-auto]')
+        assert code(mid) in row.text and row.select_one('[name=base_unit]').has_attr('readonly')
         assert row.select_one('input[name=display_factor]')['value']=='12'
         r=client.post(f'/materials/{mid}',data={'csrf':TOKEN,'material_name':'표개선변경','base_unit':'통','display_unit':'BOX','display_factor':'12','cost_unit':'','cost_factor':''})
         assert r.url.path=='/materials'
@@ -796,7 +797,7 @@ def test_v195_unified_pending_and_reactivation_empty_table(tmp_path,monkeypatch)
         assert len(matches)==2 and all('환산규칙 누락' in r.text for r in matches)
         href=matches[0].select('td')[-1].a['href']
         assert f'mid={linked}' in href
-        form=BeautifulSoup(client.get(href).text,'html.parser').select_one('main section form')
+        form=BeautifulSoup(client.get(href).text,'html.parser').select_one('main dialog form')
         assert form.select_one('select[name=material_id] option[selected]')['value']==str(linked)
         assert form.select_one('input[name=original]')['value']=='통합검증 세이지 원본'
         assert '원물 확인 필요' in sec.text
@@ -827,7 +828,7 @@ def test_dashboard_price_analysis_single_day_and_history():
             rows=[(date(2041,1,1),i,10,5000),(date(2041,1,17),i,10,10000),(date(2041,2,4),i,20,40000),(date(2041,2,8),i,10,30000),(date(2041,2,10),i,10,40000),(date(2041,2,10),i,20,80000),(date(2041,2,11),i,1,900000),(date(2041,2,9),i,-10,-10000),(date(2041,2,10),j,1,990000)]
             c.execute(insert(records),[dict(day=d,material_id=m,original_name='검증',quantity=q,amount=a,source_key=f'analysis196:{k}') for k,(d,m,q,a) in enumerate(rows)])
         def get(start,end,mid=i):
-            return BeautifulSoup(client.get('/',params=dict(start=start,end=end,mid=mid)).text,'html.parser')
+            return BeautifulSoup(client.get('/classic',params=dict(start=start,end=end,mid=mid)).text,'html.parser')
         def value(s,key):return s.select_one(f'[data-analysis={key}]').get_text(strip=True)
         s=get('2041-02-10','2041-02-10')
         assert not s.select('#dashboard-products')
@@ -847,3 +848,43 @@ def test_dashboard_price_analysis_single_day_and_history():
         s=get('2041-02-04','2041-02-10');assert len(s.select('#dashboard-daily tbody tr'))==3
         assert s.select_one('#dashboard-daily tbody tr:last-child td:nth-child(4)').get_text(strip=True)=='+100.0%'
         with engine.connect() as c:assert c.execute(select(func.count()).select_from(records).where(records.c.source_key.like('analysis196:%'))).scalar()==9
+
+def test_v2_live_preview_and_export(monkeypatch):
+    import app.main as main
+    def raise_error(req,e):raise e
+    from bs4 import BeautifulSoup
+    from openpyxl import load_workbook
+    with TestClient(app) as client:
+        client.auth=('admin','test-password-1234')
+        with engine.begin() as c:
+            mid=add_material(c,'v2라디치오','통','BOX','12')
+            save_rule(c,'v2라디치오 원본',mid,'BOX',12,True)
+            save_rule(c,'v2라디치오 낱개',mid,'통',1,True)
+            kg=add_material(c,'v2바질','kg')
+            save_rule(c,'v2바질 kg',kg,'kg',1,True)
+        rules_html=BeautifulSoup(client.get('/rules').text,'html.parser')
+        assert rules_html.select_one('tr[data-search-row^="v2바질 kg"] td:nth-child(4)').text=='1'
+        for text,v in [('원본','12(통)'),('낱개','1')]:
+            assert rules_html.select_one(f'tr[data-search-row^="v2라디치오 {text}"] td:nth-child(4)').text==v
+        for d,m,scope in [(1,12,'once'),(6,8,'once'),(10,10,'future')]:
+            rows=[dict(row_type='goods',name='v2라디치오 원본',quantity=10,unit='BOX',unit_price=38400,sum_amount=384000)]
+            resp=client.post('/upload',data={'csrf':TOKEN},files={'html':('v2.html',make_html(f'V2-{d}',f'2048-02-{d:02}',rows))})
+            line=BeautifulSoup(resp.text,'html.parser').select_one('[data-line]')['data-line']
+            url=resp.url.path+'/line/'+line
+            payload=dict(csrf=TOKEN,material_id=mid,multiplier=m,scope=scope,confirm='yes')
+            assert client.post(url,data=payload).url.path==resp.url.path
+            assert '반영할 수 없는' in client.post(url,data=payload).text
+            with engine.connect() as c:
+                assert c.execute(select(rules.c.multiplier).where(rules.c.original=='v2라디치오 원본')).scalar_one()==(10 if d==10 else 12)
+        assert '기록단위를 바꿀 수 없습니다' in client.post(f'/materials/{mid}',data=dict(csrf=TOKEN,material_name='v2라디치오',base_unit='kg')).text
+        params=dict(start='2048-02-06',end='2048-02-06')
+        monkeypatch.setattr(main,"err",raise_error)
+        home=client.get('/',params=params).text
+        assert '384,000원' in home and '50.0%' in home and '10 BOX' in home
+        params['mid']=mid
+        detail=client.get('/prices',params=params).text
+        assert '4,800' in detail and '3,200' in detail and '10 BOX' in detail
+        assert json.loads(BeautifulSoup(detail,'html.parser').select_one('#plot')['data-rows'])[0]['v']==10
+        wb=load_workbook(io.BytesIO(client.get('/export.xlsx',params={**params,'analysis':1}).content))
+        assert len(wb.worksheets)==5 and wb.worksheets[1]['D2'].value==4800 and wb.worksheets[3]['E2'].value==80
+        assert wb.worksheets[4]['E2'].value==3200
