@@ -66,7 +66,15 @@ def health():
         with engine.connect() as c:c.execute(select(lock.c.id)).scalar_one()
         return {'ok':True}
     except Exception:return JSONResponse({'ok':False},503)
-def page(req,view,**kw):return t.TemplateResponse(request=req,name='index.html',context={'view':view,**kw})
+def page(req,view,**kw):
+    count=kw.get('pending_count',kw.get('pending'))
+    if count is None and view!='error':
+        with engine.connect() as c:
+            count=c.execute(select(func.count()).select_from(lines.join(slips)).where(
+                slips.c.cancelled==False, visible_line(),
+                lines.c.status.not_in(['입력완료','미사용제외','음수제외']))).scalar()
+    kw['nav_count']=count
+    return t.TemplateResponse(request=req,name='index.html',context={'view':view,**kw})
 def err(req,e):
     if isinstance(e,SQLAlchemyError):logging.error('DB 작업 실패: %s',type(e).__name__);msg='DB 작업 실패. 변경은 취소되었습니다. 중복 또는 연결 상태를 확인하세요.'
     elif isinstance(e,(ValueError,StatementFetchError)):msg=str(e)
@@ -174,7 +182,7 @@ def home(req:Request,start:str|None=None,end:str|None=None,mid:int=0,offset:int=
             chart=chart_groups(daily,bool(mid),price_unit)
             amount_top=sorted(summaries,key=lambda r:(-r['a'],korean_key(r['name']),r['material_id']))[:10]
             qty_top=sorted(summaries,key=lambda r:(-r['display_q'],korean_key(r['name']),r['material_id']))[:10]
-        return page(req,'home',today=today,total=total,month=month,count=count,pending=pending,ms=ms,start=start,end=end,mid=mid,offset=offset,n=n,rs=rs,summaries=summaries,amount=amount,qty=(summaries[0]['display_q'] if summaries else Decimal(0)) if mid else None,avg=avg,selected=selected,price_unit=price_unit,display_unit=display_unit,chart=chart,amount_top=amount_top,qty_top=qty_top,analysis=analysis)
+        return page(req,'home',preset=period or ('today' if start==end==str(today) else ''),today=today,total=total,month=month,count=count,pending=pending,ms=ms,start=start,end=end,mid=mid,offset=offset,n=n,rs=rs,summaries=summaries,amount=amount,qty=(summaries[0]['display_q'] if summaries else Decimal(0)) if mid else None,avg=avg,selected=selected,price_unit=price_unit,display_unit=display_unit,chart=chart,amount_top=amount_top,qty_top=qty_top,analysis=analysis)
     except Exception as e:return err(req,e)
 @app.get('/materials',dependencies=[Depends(auth)])
 def material_page(req:Request):
@@ -276,7 +284,7 @@ def rule_connection_status(c):
     return missing,sorted(orphan,key=lambda r:(korean_key(r['original']),r['id'])),inactive
 
 @app.get('/pending',dependencies=[Depends(auth)])
-def pending(req:Request,applied:int|None=None,excluded:int=0,remaining:int=0,reactivated:int|None=None,react_offset:int=0):
+def pending(req:Request,selected:int|None=None,applied:int|None=None,excluded:int=0,remaining:int=0,reactivated:int|None=None,react_offset:int=0):
     with engine.connect() as c:
         cond=(slips.c.cancelled==False,visible_line(),lines.c.status.not_in(['입력완료','미사용제외','음수제외']))
         rs=c.execute(select(lines,slips.c.number,slips.c.day,slips.c.legacy).join(slips).where(*cond).order_by(slips.c.day.desc(),lines.c.id.desc()).limit(500)).mappings().all()
@@ -331,7 +339,31 @@ def pending(req:Request,applied:int|None=None,excluded:int=0,remaining:int=0,rea
         for r in matches[react_offset:react_offset+500]:
             out=reactivation_preview(c,r)
             if out:reactivated_rows.append(dict(r,preview=out))
-    return page(req,'pending',rs=rs,applied=applied,excluded=excluded,remaining=remaining,pending_count=pending_count,missing=missing,orphan=orphan,inactive=inactive,reactivated_rows=reactivated_rows,react_count=react_count,react_offset=react_offset,reactivated=reactivated)
+    return page(req,'pending',selected=selected,rs=rs,applied=applied,excluded=excluded,remaining=remaining,pending_count=pending_count,missing=missing,orphan=orphan,inactive=inactive,reactivated_rows=reactivated_rows,react_count=react_count,react_offset=react_offset,reactivated=reactivated)
+@app.post('/pending/selected',dependencies=[Depends(auth),Depends(csrf)])
+def pending_selected(req:Request,line_ids:list[int]=Form(default=[]),confirm:str=Form('')):
+    try:
+        ids=sorted(set(line_ids))
+        if confirm!='yes' or not 1<=len(ids)<=500:
+            raise ValueError('등록할 품목을 선택하고 확인하세요.')
+        with engine.begin() as c:
+            serialize(c)
+            rows=c.execute(select(lines).join(slips).where(
+                lines.c.id.in_(ids),slips.c.cancelled==False,slips.c.legacy==False,
+                visible_line(),lines.c.manual_quantity.is_(None),
+                lines.c.status.not_in(['대기','입력완료','미사용제외','음수제외']))).mappings().all()
+            if len(rows)!=len(ids):
+                raise ValueError('품목 상태가 변경되었습니다. 목록을 다시 확인하세요.')
+            for row in rows:
+                result=resolve(c,row)
+                if result['status']!='입력완료':
+                    raise ValueError('선택한 품목의 환산규칙을 확인하세요.')
+                slip=c.execute(select(slips).where(slips.c.id==row['slip_id'])).mappings().one()
+                apply_line(c,slip,row,result)
+            log(c,'미등록 품목 선택 등록',{'line_ids':ids})
+        return go(f'/pending?selected={len(ids)}#pending-lines')
+    except Exception as e:return err(req,e)
+
 @app.post('/pending/reactivate',dependencies=[Depends(auth),Depends(csrf)])
 def pending_reactivate(req:Request,line_ids:list[int]=Form(default=[]),confirm:str=Form('')):
     try:

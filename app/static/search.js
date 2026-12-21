@@ -24,6 +24,7 @@
     function validate() {
       const match = options.find(o => o.name === input.value.trim());
       select.value = match?.value ?? '';
+      select.dispatchEvent(new Event('change',{bubbles:true}));
       input.setCustomValidity(match ? '' : '목록에서 원물을 선택하세요.');
       return match;
     }
