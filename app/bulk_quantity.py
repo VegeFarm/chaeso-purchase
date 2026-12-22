@@ -7,13 +7,19 @@ from .domain import (day, number, unit, key, visible_record, visible_line, mater
 ACTION='매입수량 일괄 환산 수정'
 RESTORE='매입수량 일괄 환산 복원'
 
-def parameters(mid,start,end,old,new,source_unit):
-    if mid<=0 or not start or not end:raise ValueError('상품과 조회 시작일·종료일을 선택하세요.')
-    a,b=day(start),day(end)
-    if a>b:raise ValueError('조회 시작일이 종료일 이후입니다.')
+def parameters(mid,start,end,old,new,source_unit,period='range'):
+    if mid<=0:raise ValueError('상품을 선택하세요.')
+    if period not in ('range','all'):raise ValueError('조회 기간을 확인하세요.')
+    if period=='all':
+        start=end=''
+    else:
+        if not start or not end:raise ValueError('조회 시작일·종료일을 선택하세요.')
+        a,b=day(start),day(end)
+        if a>b:raise ValueError('조회 시작일이 종료일 이후입니다.')
+        start,end=str(a),str(b)
     x,y=number(old,True),number(new,True)
     if x==y:raise ValueError('기존 환산수량과 변경 환산수량이 같습니다.')
-    return dict(mid=mid,start=str(a),end=str(b),old=str(x),new=str(y),source_unit=unit(source_unit))
+    return dict(mid=mid,period=period,start=start,end=end,old=str(x),new=str(y),source_unit=unit(source_unit))
 
 def source_rows():
     return select(records.c.id,records.c.day,records.c.material_id,records.c.line_id,
@@ -36,8 +42,10 @@ def preview(c,p):
     if not mat:raise ValueError('등록된 상품을 선택하세요.')
     rows=[];excluded=Counter()
     old,new=Decimal(p['old']),Decimal(p['new'])
-    query=source_rows().where(visible_record(),records.c.material_id==p['mid'],
-        records.c.day>=day(p['start']),records.c.day<=day(p['end'])).order_by(records.c.day,records.c.id)
+    query=source_rows().where(visible_record(),records.c.material_id==p['mid'])
+    if p.get('period','range')=='range':
+        query=query.where(records.c.day>=day(p['start']),records.c.day<=day(p['end']))
+    query=query.order_by(records.c.day,records.c.id)
     for r in c.execute(query).mappings():
         if not eligible(r):reason='원본 전표 미연결 또는 상태 확인 필요'
         elif r['manual_quantity'] is not None:reason='기존 직접 수정'
@@ -60,10 +68,10 @@ def signature(secret,p,result):
     payload=json.dumps([p,result['material']['unit'],result['rows']],ensure_ascii=False,default=str,sort_keys=True,separators=(',',':'))
     return hmac.new(secret.encode(),('bulk-quantity-v1:'+payload).encode(),hashlib.sha256).hexdigest()
 
-def apply(c,p,record_ids,stamp,secret):
+def apply(c,p,record_ids,stamp,secret,all_rows=False):
     result=preview(c,p)
     if not hmac.compare_digest(signature(secret,p,result),stamp):raise ValueError('미리보기 이후 기록이 변경되었습니다. 다시 미리보기 해주세요.')
-    selected=set(record_ids)
+    selected={r['id'] for r in result['rows']} if all_rows else set(record_ids)
     rows=[r for r in result['rows'] if r['id'] in selected]
     if not selected or len(selected)!=len(rows):raise ValueError('미리보기에서 수정할 기록을 선택하세요.')
     detail=dict(parameters=p,material_name=result['material']['name'],unit=result['material']['unit'],rows=rows)

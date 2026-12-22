@@ -58,3 +58,5 @@ body>main{margin:0;padding:14px}.vhead h1{font-size:23px}
 .bulk-actions{display:flex;align-items:center;gap:14px;justify-content:flex-end;flex-wrap:wrap;margin-top:16px}
 @media(max-width:850px){.bulk-criteria,.bulk-totals{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:520px){.bulk-criteria,.bulk-totals{grid-template-columns:1fr}}
+
+.bulk-period-mode{grid-column:1/-1}.bulk-period-options{display:flex;gap:16px;flex-wrap:wrap;align-items:center}.bulk-period-options label{display:inline-flex;gap:5px;align-items:center;font-weight:500;margin:0}.bulk-criteria [hidden]{display:none!important}

@@ -8,8 +8,9 @@
 <form action="/records/bulk/preview" method="post" class="bulk-criteria">
 {{token()}}
 <div><label>상품</label>{{picker(ms,'mid',p.mid)}}</div>
-<div><label for="bulk-start">시작일</label><input id="bulk-start" type="date" name="start" value="{{p.start}}" required></div>
-<div><label for="bulk-end">종료일</label><input id="bulk-end" type="date" name="end" value="{{p.end}}" required></div>
+<div class="bulk-period-mode"><label>조회 기간</label><div class="bulk-period-options"><label><input type="radio" name="period" value="all" {{'checked' if p.period=='all'}}> 전체 기간</label><label><input type="radio" name="period" value="range" {{'checked' if p.period!='all'}}> 기간 선택</label></div></div>
+<div data-bulk-date {{'hidden' if p.period=='all'}}><label for="bulk-start">시작일</label><input id="bulk-start" type="date" name="start" value="{{p.start}}" {{ 'disabled' if p.period=='all' else 'required' }}></div>
+<div data-bulk-date {{'hidden' if p.period=='all'}}><label for="bulk-end">종료일</label><input id="bulk-end" type="date" name="end" value="{{p.end}}" {{ 'disabled' if p.period=='all' else 'required' }}></div>
 <div><label for="bulk-unit">원본단위 (선택)</label><input id="bulk-unit" list="bulk-units" name="source_unit" value="{{p.source_unit}}" placeholder="전체 단위"><datalist id="bulk-units"><option value="KG"><option value="BOX"><option value="EA"><option value="통"><option value="단"><option value="팩"></datalist></div>
 <div><label for="bulk-old">기존 환산수량</label><input id="bulk-old" name="old" inputmode="decimal" required value="{{p.old}}" placeholder="예: 11"></div>
 <div><label for="bulk-new">변경 환산수량</label><input id="bulk-new" name="new" inputmode="decimal" required value="{{p.new}}" placeholder="예: 1"></div>
@@ -20,12 +21,12 @@
 {% if preview is not none %}
 <section>
 <div class="vhead"><h2>{{preview.material.name}} 수정 미리보기</h2><a href="/records?mid={{p.mid}}&start={{p.start}}&end={{p.end}}">매입기록 보기</a></div>
-<p class="muted">{{p.start}} ~ {{p.end}} · 환산수량 {{p.old}} → {{p.new}}</p>
+<p class="muted">{% if p.period=='all' %}전체 기간{% else %}{{p.start}} ~ {{p.end}}{% endif %} · 환산수량 {{p.old}} → {{p.new}}</p>
 <div class="bulk-totals"><div><small>수정 가능</small><strong>{{preview.rows|length}}건</strong></div><div><small>전체 후보 기록수량 변경</small><strong>{{preview.total_before|num}} → {{preview.total_after|quantity_label(preview.material.unit)}}</strong></div><div><small>전체 후보 총매입금액 (유지)</small><strong>{{preview.total_amount|money}}</strong></div></div>
 {% if preview.excluded %}<p class="note">제외 대상 {% for reason,count in preview.excluded.items() %}{{' · ' if not loop.first}}{{reason}} {{count}}건{% endfor %}</p>{% endif %}
 {% if preview.rows %}
 <form action="/records/bulk/apply" method="post" id="bulk-apply">
-{{token()}}{% for k,v in p.items() %}<input type="hidden" name="{{k}}" value="{{v}}">{% endfor %}<input type="hidden" name="stamp" value="{{stamp}}">
+{{token()}}{% for k,v in p.items() %}<input type="hidden" name="{{k}}" value="{{v}}">{% endfor %}<input type="hidden" name="stamp" value="{{stamp}}"><input type="hidden" name="selection" value="">
 <div class="settings-table-scroll"><table><thead><tr><th><label><input type="checkbox" id="bulk-all" checked aria-label="모두 선택"></label></th><th>매입일</th><th>전표 / 원본품명</th><th>원본수량</th><th>기록수량 변경</th><th>단가 변경</th><th>매입금액</th></tr></thead><tbody>
 {% for r in preview.rows %}<tr><td><input type="checkbox" name="record_ids" value="{{r.id}}" checked aria-label="{{r.day}} {{r.original}} 선택"></td><td>{{r.day}}</td><td>{{r.slip}}<br><small>{{r.original}}</small></td><td>{{r.source_quantity|quantity_label(r.source_unit)}}</td><td>{{r.before|quantity_label(preview.material.unit)}} → <b>{{r.after|quantity_label(preview.material.unit)}}</b></td><td>{{cost_price(r.amount,r.before)|money}} → {{cost_price(r.amount,r.after)|money}}</td><td>{{r.amount|money}}</td></tr>{% endfor %}
 </tbody></table></div>
@@ -36,5 +37,5 @@
 {% if history %}
 <section><h2>최근 일괄 수정</h2><p class="muted">수정 이후 다른 변경이 없는 기록은 한 번에 복원할 수 있습니다. 개별 복원은 매입기록에서도 가능합니다.</p>
 <div class="scroll"><table><thead><tr><th>상품</th><th>매입기간</th><th>환산수량</th><th>대상</th><th>관리</th></tr></thead><tbody>
-{% for b in history %}<tr><td>{{b.material_name}}</td><td>{{b.parameters.start}} ~ {{b.parameters.end}}</td><td>{{b.parameters.old}} → {{b.parameters.new}}</td><td>{{b.count}}건</td><td>{% if b.restored %}<span class="state-use">복원 완료</span>{% else %}<form method="post" action="/records/bulk/{{b.id}}/restore">{{token()}}<label><input type="checkbox" name="confirm" value="yes" required> 확인</label> <button class="alt">일괄 복원</button></form>{% endif %}</td></tr>{% endfor %}</tbody></table></div>
+{% for b in history %}<tr><td>{{b.material_name}}</td><td>{% if b.parameters.get('period')=='all' %}전체 기간{% else %}{{b.parameters.start}} ~ {{b.parameters.end}}{% endif %}</td><td>{{b.parameters.old}} → {{b.parameters.new}}</td><td>{{b.count}}건</td><td>{% if b.restored %}<span class="state-use">복원 완료</span>{% else %}<form method="post" action="/records/bulk/{{b.id}}/restore">{{token()}}<label><input type="checkbox" name="confirm" value="yes" required> 확인</label> <button class="alt">일괄 복원</button></form>{% endif %}</td></tr>{% endfor %}</tbody></table></div>
 </section>{% endif %}

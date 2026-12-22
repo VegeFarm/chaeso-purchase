@@ -548,17 +548,20 @@ def post_line(req:Request,i:int,line_id:int,material_id:int=Form(...),multiplier
 from . import bulk_quantity as bq
 
 @app.get('/records/bulk',dependencies=[Depends(auth)])
-def bulk_page(req:Request,mid:int=0,start:str='',end:str='',done:int=0,restored:int=0):
+def bulk_page(req:Request,mid:int=0,start:str='',end:str='',done:int=0,restored:int=0,period:str='range'):
     today=datetime.now(ZoneInfo('Asia/Seoul')).date()
+    period='all' if period=='all' else 'range'
+    if period=='all':start=end=''
+    else:start,end=start or str(today-timedelta(days=29)),end or str(today)
     with engine.connect() as c:
-        return page(req,'bulk_quantity',ms=get_materials(c),p=dict(mid=mid,start=start or str(today-timedelta(days=29)),end=end or str(today),old='',new='',source_unit=''),
+        return page(req,'bulk_quantity',ms=get_materials(c),p=dict(mid=mid,period=period,start=start,end=end,old='',new='',source_unit=''),
                     preview=None,history=bq.recent_batches(c),done=done,restored=restored)
 
 @app.post('/records/bulk/preview',dependencies=[Depends(auth),Depends(csrf)])
-def bulk_preview(req:Request,mid:int=Form(...),start:str=Form(...),end:str=Form(...),
-                 old:str=Form(...),new:str=Form(...),source_unit:str=Form('')):
+def bulk_preview(req:Request,mid:int=Form(...),start:str=Form(''),end:str=Form(''),
+                 old:str=Form(...),new:str=Form(...),source_unit:str=Form(''),period:str=Form('range')):
     try:
-        p=bq.parameters(mid,start,end,old,new,source_unit)
+        p=bq.parameters(mid,start,end,old,new,source_unit,period)
         with engine.connect() as c:
             result=bq.preview(c,p)
             return page(req,'bulk_quantity',ms=get_materials(c),p=p,preview=result,
@@ -566,16 +569,21 @@ def bulk_preview(req:Request,mid:int=Form(...),start:str=Form(...),end:str=Form(
     except Exception as e:return err(req,e)
 
 @app.post('/records/bulk/apply',dependencies=[Depends(auth),Depends(csrf)])
-def bulk_apply(req:Request,mid:int=Form(...),start:str=Form(...),end:str=Form(...),
-               old:str=Form(...),new:str=Form(...),source_unit:str=Form(''),
-               stamp:str=Form(...),record_ids:list[int]=Form(default=[]),confirm:str=Form('')):
+def bulk_apply(req:Request,mid:int=Form(...),start:str=Form(''),end:str=Form(''),
+               old:str=Form(...),new:str=Form(...),source_unit:str=Form(''),period:str=Form('range'),
+               stamp:str=Form(...),record_ids:list[int]=Form(default=[]),selection:str=Form(''),confirm:str=Form('')):
     try:
         if confirm!='yes':raise ValueError('일괄 수정 결과를 확인하세요.')
-        p=bq.parameters(mid,start,end,old,new,source_unit)
+        p=bq.parameters(mid,start,end,old,new,source_unit,period)
+        all_rows=selection=='all'
+        if selection and not all_rows:
+            if not all(part.isascii() and part.isdigit() for part in selection.split(',')):
+                raise ValueError('선택한 기록을 확인하세요.')
+            record_ids=[int(part) for part in selection.split(',')]
         with engine.begin() as c:
-            serialize(c);batch_id=bq.apply(c,p,record_ids,stamp,SECRET)
+            serialize(c);batch_id=bq.apply(c,p,record_ids,stamp,SECRET,all_rows=all_rows)
         from urllib.parse import urlencode
-        return go('/records/bulk?'+urlencode(dict(mid=mid,start=start,end=end,done=batch_id)))
+        return go('/records/bulk?'+urlencode(dict(mid=mid,start=p['start'],end=p['end'],period=p['period'],done=batch_id)))
     except Exception as e:return err(req,e)
 
 @app.post('/records/bulk/{batch_id}/restore',dependencies=[Depends(auth),Depends(csrf)])

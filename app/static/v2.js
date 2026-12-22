@@ -1,6 +1,20 @@
 'use strict';
 document.addEventListener('DOMContentLoaded',()=>{
  const $=s=>document.querySelector(s);
+ const criteria=$('.bulk-criteria');
+ if(criteria){
+    const modes=[...criteria.querySelectorAll('[name=period]')];
+    function syncPeriod(){
+      const show=criteria.elements.namedItem('period').value!=='all';
+      for(const wrapper of criteria.querySelectorAll('[data-bulk-date]')){
+        wrapper.hidden=!show;
+        const input=wrapper.querySelector('input');
+        input.disabled=!show;input.required=show;
+      }
+    }
+    modes.forEach(mode=>mode.addEventListener('change',syncPeriod));
+    syncPeriod();
+ }
  const bulk=$('#bulk-apply');
  if(bulk){
    const boxes=[...bulk.querySelectorAll('[name=record_ids]')],all=$('#bulk-all');
@@ -15,6 +29,13 @@ document.addEventListener('DOMContentLoaded',()=>{
    all.addEventListener('change',()=>{boxes.forEach(b=>b.checked=all.checked);refresh(true);});
    boxes.forEach(b=>b.addEventListener('change',()=>refresh(true)));
    refresh(false);
+   bulk.addEventListener('submit',e=>{
+     const selected=boxes.filter(b=>b.checked);
+     if(!selected.length){e.preventDefault();return;}
+     // Avoid posting hundreds of separate form fields for long date ranges.
+     bulk.elements.namedItem('selection').value=selected.length===boxes.length?'all':selected.map(b=>b.value).join(',');
+     boxes.forEach(b=>{b.disabled=true});
+   });
  }
  document.querySelectorAll('[data-open]').forEach(b=>b.onclick=()=>document.getElementById(b.dataset.open).showModal());
  document.querySelectorAll('[data-close]').forEach(b=>b.onclick=()=>b.closest('dialog').close());

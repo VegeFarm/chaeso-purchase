@@ -1065,3 +1065,55 @@ def test_v204_bulk_quantity_preview_apply_and_restore():
         subset=state()
         assert subset[ids[1]]['quantity']==11
         assert all(subset[k]==r for k,r in before.items() if k!=ids[1])
+
+def test_v205_all_period_and_repeat_safety():
+    from bs4 import BeautifulSoup
+    with TestClient(app) as client:
+        client.auth=('admin','test-password-1234')
+        name='전체기간검증 원본'
+        with engine.begin() as c:
+            mid=add_material(c,'전체기간검증','kg')
+            other=add_material(c,'전체기간검증 다른상품','kg')
+            save_rule(c,name,mid,'kg',11,True)
+            save_rule(c,'전체기간 다른원본',other,'kg',11,True)
+        for idx,d in enumerate(['1980-01-01','2026-12-21','2096-12-21']):
+            rows=[dict(row_type='goods',name=n,quantity=11,unit='KG',unit_price=12000,sum_amount=132000) for n in (name,'전체기간 다른원본')]
+            path=client.post('/upload',data={'csrf':TOKEN},files={'html':('a.html',make_html(f'ALL205-{idx}',d,rows))}).url.path
+            assert path.startswith('/slips/')
+            client.post(path+'/process',data={'csrf':TOKEN,'confirm':'yes'})
+        def state():
+            with engine.connect() as c:
+                return {r['id']:(r['material_id'],r['quantity'],r['amount']) for r in c.execute(select(records).where(records.c.material_id.in_([mid,other]))).mappings()}
+        before=state()
+        p=dict(csrf=TOKEN,mid=mid,old='11',new='1',source_unit='KG')
+        assert '조회 시작일·종료일을 선택' in client.post('/records/bulk/preview',data=p).text
+        assert '조회 기간을 확인' in client.post('/records/bulk/preview',data=dict(p,period='oops')).text
+        p['period']='all'
+        def preview():
+            return BeautifulSoup(client.post('/records/bulk/preview',data=p).text,'html.parser')
+        s=preview()
+        assert s.select_one('input[name=period][value=all]').has_attr('checked')
+        assert s.select_one('#bulk-start').has_attr('disabled')
+        ids=[int(x['value']) for x in s.select('input[name=record_ids]')]
+        assert len(ids)==3
+        assert '1980-01-01' in s.text and '2096-12-21' in s.text
+        stamp=s.select_one('input[name=stamp]')['value']
+        assert s.select_one('#bulk-apply input[name=period]')['value']=='all'
+        data=dict(p,stamp=stamp,selection='all',confirm='yes')
+        # The scope is signed along with the records; changing it needs a fresh preview.
+        assert '미리보기 이후 기록이 변경' in client.post('/records/bulk/apply',data=dict(data,period='range',start='1980-01-01',end='2096-12-21')).text
+        res=client.post('/records/bulk/apply',data=data)
+        assert res.url.path=='/records/bulk' and res.url.params['period']=='all'
+        batch_id=res.url.params['done']
+        after=state()
+        for k,(i,q,a) in before.items():
+            assert after[k]==(i,q/11 if k in ids else q,a)
+        assert '미리보기 이후 기록이 변경' in client.post('/records/bulk/apply',data=data).text
+        # Re-running the same criteria creates no candidates, even with a new preview.
+        s=preview()
+        assert not s.select('input[name=record_ids]')
+        assert '기존 직접 수정 3건' in s.text and '조건에 맞는 수정 가능 기록이 없습니다' in s.text
+        assert state()==after
+        assert '3건을 기존 수량으로 복원' in client.post(f'/records/bulk/{batch_id}/restore',data={'csrf':TOKEN,'confirm':'yes'}).text
+        assert state()==before
+        assert len(preview().select('input[name=record_ids]'))==3
