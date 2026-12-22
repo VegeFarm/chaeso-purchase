@@ -47,3 +47,14 @@ body>main{margin:0;padding:14px}.vhead h1{font-size:23px}
 .settings-table-scroll thead th{position:sticky;top:0;z-index:2;background:#f0f3f7;box-shadow:0 1px 0 #dce3e7}
 .purchase-period{display:block;margin-top:7px;color:#65726b;font-size:13px}
 .period .tabs button:disabled{cursor:default;opacity:.45}
+/* Bulk quantity correction uses the same layout and table styling as the records screen. */
+.bulk-criteria{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;align-items:end}
+.bulk-criteria label{display:block;font-weight:600;margin-bottom:5px}
+.bulk-criteria input:not([type=checkbox]),.bulk-criteria .material-picker{width:100%}
+.bulk-criteria button{justify-self:start}
+.bulk-totals{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:16px 0}
+.bulk-totals>div{border:1px solid #dce5df;border-radius:9px;padding:14px}
+.bulk-totals strong{display:block;overflow-wrap:anywhere;font-size:18px;margin-top:4px}
+.bulk-actions{display:flex;align-items:center;gap:14px;justify-content:flex-end;flex-wrap:wrap;margin-top:16px}
+@media(max-width:850px){.bulk-criteria,.bulk-totals{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:520px){.bulk-criteria,.bulk-totals{grid-template-columns:1fr}}

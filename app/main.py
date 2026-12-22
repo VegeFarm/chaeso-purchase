@@ -544,3 +544,45 @@ def post_line(req:Request,i:int,line_id:int,material_id:int=Form(...),multiplier
             log(c,'명세서 품목 반영',dict(line_id=line_id,scope=scope,**out))
         return go(f'/slips/{i}')
     except Exception as e:return err(req,e)
+
+from . import bulk_quantity as bq
+
+@app.get('/records/bulk',dependencies=[Depends(auth)])
+def bulk_page(req:Request,mid:int=0,start:str='',end:str='',done:int=0,restored:int=0):
+    today=datetime.now(ZoneInfo('Asia/Seoul')).date()
+    with engine.connect() as c:
+        return page(req,'bulk_quantity',ms=get_materials(c),p=dict(mid=mid,start=start or str(today-timedelta(days=29)),end=end or str(today),old='',new='',source_unit=''),
+                    preview=None,history=bq.recent_batches(c),done=done,restored=restored)
+
+@app.post('/records/bulk/preview',dependencies=[Depends(auth),Depends(csrf)])
+def bulk_preview(req:Request,mid:int=Form(...),start:str=Form(...),end:str=Form(...),
+                 old:str=Form(...),new:str=Form(...),source_unit:str=Form('')):
+    try:
+        p=bq.parameters(mid,start,end,old,new,source_unit)
+        with engine.connect() as c:
+            result=bq.preview(c,p)
+            return page(req,'bulk_quantity',ms=get_materials(c),p=p,preview=result,
+                        stamp=bq.signature(SECRET,p,result),history=bq.recent_batches(c))
+    except Exception as e:return err(req,e)
+
+@app.post('/records/bulk/apply',dependencies=[Depends(auth),Depends(csrf)])
+def bulk_apply(req:Request,mid:int=Form(...),start:str=Form(...),end:str=Form(...),
+               old:str=Form(...),new:str=Form(...),source_unit:str=Form(''),
+               stamp:str=Form(...),record_ids:list[int]=Form(default=[]),confirm:str=Form('')):
+    try:
+        if confirm!='yes':raise ValueError('일괄 수정 결과를 확인하세요.')
+        p=bq.parameters(mid,start,end,old,new,source_unit)
+        with engine.begin() as c:
+            serialize(c);batch_id=bq.apply(c,p,record_ids,stamp,SECRET)
+        from urllib.parse import urlencode
+        return go('/records/bulk?'+urlencode(dict(mid=mid,start=start,end=end,done=batch_id)))
+    except Exception as e:return err(req,e)
+
+@app.post('/records/bulk/{batch_id}/restore',dependencies=[Depends(auth),Depends(csrf)])
+def bulk_restore(req:Request,batch_id:int,confirm:str=Form('')):
+    try:
+        if confirm!='yes':raise ValueError('일괄 복원 확인 체크가 필요합니다.')
+        with engine.begin() as c:
+            serialize(c);n=bq.restore(c,batch_id)
+        return go('/records/bulk?restored='+str(n))
+    except Exception as e:return err(req,e)

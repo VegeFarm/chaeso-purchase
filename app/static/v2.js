@@ -1,6 +1,21 @@
 'use strict';
 document.addEventListener('DOMContentLoaded',()=>{
  const $=s=>document.querySelector(s);
+ const bulk=$('#bulk-apply');
+ if(bulk){
+   const boxes=[...bulk.querySelectorAll('[name=record_ids]')],all=$('#bulk-all');
+   const confirmBox=bulk.elements.namedItem('confirm');
+   function refresh(reset){
+     const n=boxes.filter(b=>b.checked).length;
+     all.checked=n===boxes.length;all.indeterminate=n>0&&n<boxes.length;
+     $('#bulk-count').textContent=n+'건 선택';
+     bulk.querySelector('button').disabled=!n;
+     if(reset)confirmBox.checked=false;
+   }
+   all.addEventListener('change',()=>{boxes.forEach(b=>b.checked=all.checked);refresh(true);});
+   boxes.forEach(b=>b.addEventListener('change',()=>refresh(true)));
+   refresh(false);
+ }
  document.querySelectorAll('[data-open]').forEach(b=>b.onclick=()=>document.getElementById(b.dataset.open).showModal());
  document.querySelectorAll('[data-close]').forEach(b=>b.onclick=()=>b.closest('dialog').close());
  $('dialog[data-auto]')?.showModal();

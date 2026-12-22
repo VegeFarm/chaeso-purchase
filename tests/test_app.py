@@ -963,3 +963,105 @@ def test_v203_previous_purchase_and_period_label(monkeypatch):
         monkeypatch.setattr(main,'datetime',EarlyTime)
         disabled=parse('/').select_one('.tabs button[disabled]')
         assert disabled.text=='직전 매입일'
+
+def test_v204_bulk_quantity_preview_apply_and_restore():
+    from bs4 import BeautifulSoup
+    from openpyxl import load_workbook
+    from app import bulk_quantity as bq
+    with TestClient(app) as client:
+        client.auth=('admin','test-password-1234')
+        with engine.begin() as c:
+            mid=add_material(c,'일괄미니양배추','kg')
+            other=add_material(c,'일괄다른상품','kg')
+            save_rule(c,'일괄미니양배추 원본',mid,'kg',11,True)
+            save_rule(c,'일괄품목 BOX',mid,'BOX',11,True)
+            save_rule(c,'일괄다른상품 원본',other,'kg',11,True)
+            save_rule(c,'일괄품목 정상',mid,'kg',1,True)
+            c.execute(insert(records).values(day=date(2097,12,1),material_id=mid,original_name='과거이관',quantity=121,amount=132000))
+        def row(n,q,u='KG',a=None):
+            return dict(row_type='goods',name=n,quantity=q,unit=u,unit_price=12000,sum_amount=a or q*12000)
+        def upload(k,day,rows):
+            path=client.post('/upload',data={'csrf':TOKEN},files={'html':('b.html',make_html('BULK204-'+k,day,rows))}).url.path
+            assert path.startswith('/slips/')
+            assert client.post(path+'/process',data={'csrf':TOKEN,'confirm':'yes'}).url.path==path
+            return path
+        name='일괄미니양배추 원본'
+        upload('a','2097-12-17',[row(name,11),row('일괄품목 BOX',2,'BOX'),row('일괄다른상품 원본',11),row('일괄품목 정상',4)])
+        upload('b','2097-12-18',[row(name,11)])
+        upload('c','2097-12-21',[row(name,22)])
+        upload('d','2097-12-20',[row(name,11)])
+        upload('outside','2097-11-30',[row(name,11)])
+        p_cancel=upload('cancel','2097-12-19',[row(name,11)])
+        client.post(p_cancel+'/process',data={'csrf':TOKEN,'confirm':'yes','mode':'cancel'})
+        with engine.begin() as c:
+            manual=c.execute(select(records.c.id).where(records.c.material_id==mid,records.c.day==date(2097,12,20))).scalar_one()
+            correct_record_quantity(c,manual,'12')
+            save_rule(c,name,mid,'kg',1,True,True)
+        def state():
+            with engine.connect() as c:
+                return {r['id']:dict(r) for r in c.execute(select(records)).mappings()}
+        before=state()
+        p=dict(csrf=TOKEN,mid=mid,start='2097-12-01',end='2097-12-22',old='11',new='1',source_unit='kg')
+        assert '수량 일괄 수정' in client.get('/records',params={'mid':mid}).text
+        assert '매입수량 일괄 수정' in client.get('/records/bulk',params={'mid':mid}).text
+        def preview():
+            s=BeautifulSoup(client.post('/records/bulk/preview',data=p).text,'html.parser')
+            stamp=s.select_one('input[name=stamp]')['value']
+            ids=[int(x['value']) for x in s.select('input[name=record_ids]')]
+            assert len(ids)==3
+            assert '기존 직접 수정 1건' in s.text and '원본단위 다름 1건' in s.text
+            assert '기존 환산수량 다름 1건' in s.text
+            assert '원본 전표 미연결 또는 상태 확인 필요 1건' in s.text
+            assert '484 → 44 kg' in s.text
+            return stamp,ids
+        stamp,ids=preview()
+        assert state()==before
+        data=dict(p,stamp=stamp,record_ids=ids,confirm='yes')
+        assert '일괄 수정 결과를 확인' in client.post('/records/bulk/apply',data=dict(data,confirm='')).text
+        assert '미리보기에서 수정할 기록' in client.post('/records/bulk/apply',data=dict(data,record_ids=ids+[manual])).text
+        assert state()==before
+        # A stale preview must never silently change a newly corrected row.
+        client.post(f'/records/{ids[0]}/quantity',data={'csrf':TOKEN,'actual_quantity':'13'})
+        assert '미리보기 이후 기록이 변경' in client.post('/records/bulk/apply',data=data).text
+        client.post(f'/records/{ids[0]}/quantity',data={'csrf':TOKEN,'mode':'restore'})
+        stamp,ids=preview()
+        data=dict(p,stamp=stamp,record_ids=ids,confirm='yes')
+        resp=client.post('/records/bulk/apply',data=data)
+        assert resp.url.path=='/records/bulk' and '일괄 수정을 완료' in resp.text
+        batch_id=int(resp.url.params['done'])
+        after=state()
+        for k,r in before.items():
+            if k in ids:
+                assert after[k]['quantity']==r['quantity']/11
+                assert after[k]['amount']==r['amount']
+                assert {x:v for x,v in r.items() if x!='quantity'}=={x:v for x,v in after[k].items() if x!='quantity'}
+            else:assert after[k]==r
+        assert sum(after[i]['quantity'] for i in ids)==44
+        assert sum(after[i]['amount'] for i in ids)==528000
+        assert '미리보기 이후 기록이 변경' in client.post('/records/bulk/apply',data=data).text
+        s=BeautifulSoup(client.get('/prices',params=dict(mid=mid,start='2097-12-21',end='2097-12-21')).text,'html.parser')
+        assert '12,000' in s.select_one('.price-set').text and '22kg' in s.select_one('.price-set').text
+        x=load_workbook(io.BytesIO(client.get('/export.xlsx',params=dict(mid=mid,start='2097-12-21',end='2097-12-21')).content)).active
+        assert (x['E2'].value,x['F2'].value,x['H2'].value)==(22,264000,12000)
+        with engine.connect() as c:
+            for i in ids:
+                l=c.execute(select(lines).where(lines.c.id==after[i]['line_id'])).mappings().one()
+                assert l['quantity']==after[i]['quantity'] and l['converted_quantity']==before[i]['quantity'] and l['applied_multiplier']==11
+            assert c.execute(select(rules.c.multiplier).where(rules.c.original==name)).scalar_one()==1
+        restore_url=f'/records/bulk/{batch_id}/restore'
+        assert '확인 체크' in client.post(restore_url,data={'csrf':TOKEN}).text
+        # A later manual modification blocks batch undo, preserving both edits.
+        client.post(f'/records/{ids[0]}/quantity',data={'csrf':TOKEN,'actual_quantity':'14'})
+        assert '일괄 수정 이후 변경' in client.post(restore_url,data={'csrf':TOKEN,'confirm':'yes'}).text
+        client.post(f'/records/{ids[0]}/quantity',data={'csrf':TOKEN,'actual_quantity':'11'})
+        resp=client.post(restore_url,data={'csrf':TOKEN,'confirm':'yes'})
+        assert '3건을 기존 수량으로 복원' in resp.text and '복원 완료' in resp.text
+        assert state()==before
+        assert '이미 일괄 복원' in client.post(restore_url,data={'csrf':TOKEN,'confirm':'yes'}).text
+        # Select only one row and verify all other rows remain unchanged.
+        stamp,ids=preview()
+        resp=client.post('/records/bulk/apply',data=dict(p,stamp=stamp,record_ids=ids[1:2],confirm='yes'))
+        assert resp.url.path=='/records/bulk'
+        subset=state()
+        assert subset[ids[1]]['quantity']==11
+        assert all(subset[k]==r for k,r in before.items() if k!=ids[1])
