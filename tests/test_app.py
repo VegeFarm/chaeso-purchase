@@ -640,7 +640,7 @@ def test_v19_material_table_and_alias_preservation():
         assert '이전 품명 연결' not in soup.text and '등록된 별칭' not in soup.text
         assert client.post('/aliases',data={'csrf':TOKEN,'old_name':'금지별칭','material_id':mid}).status_code==404
         table=soup.select_one('.materials-table')
-        assert [x.text for x in table.select('thead th')]==['표시 상품명','기록단위','매입량 표시단위','표시단위당 수량','관리']
+        assert [x.text for x in table.select('thead th')]==['표시될 상품명','기록단위','매입량 표시단위','표시단위당 수량','관리']
         row=table.select_one('tr[data-search-row=표개선원물]')
         assert [x.text for x in row.select('td')[:4]]==['표개선원물','통','BOX','1 BOX = 12 통']
         row=BeautifulSoup(client.get(f'/materials?edit={mid}').text,'html.parser').select_one('dialog[data-auto]')
@@ -880,11 +880,86 @@ def test_v2_live_preview_and_export(monkeypatch):
         params=dict(start='2048-02-06',end='2048-02-06')
         monkeypatch.setattr(main,"err",raise_error)
         home=client.get('/',params=params).text
-        assert '384,000원' in home and '50.0%' in home and '10 BOX' in home
+        assert '384,000원' in home and '50.0%' in home and '10BOX' in home
         params['mid']=mid
         detail=client.get('/prices',params=params).text
-        assert '4,800' in detail and '3,200' in detail and '10 BOX' in detail
+        assert '4,800' in detail and '3,200' in detail and '10BOX' in detail
         assert json.loads(BeautifulSoup(detail,'html.parser').select_one('#plot')['data-rows'])[0]['v']==10
         wb=load_workbook(io.BytesIO(client.get('/export.xlsx',params={**params,'analysis':1}).content))
         assert len(wb.worksheets)==5 and wb.worksheets[1]['D2'].value==4800 and wb.worksheets[3]['E2'].value==80
         assert wb.worksheets[4]['E2'].value==3200
+
+def test_v201_display_and_quantity_correction():
+    from bs4 import BeautifulSoup
+    from openpyxl import load_workbook
+    from app.main import compact_quantity_label
+    assert compact_quantity_label(338,'kg')=='338kg'
+    assert compact_quantity_label(82,'box')=='82BOX'
+    assert compact_quantity_label(21,'100g')=='21 × 100g'
+    assert compact_quantity_label(2.5,'kg')=='2.5kg'
+    with TestClient(app) as client:
+        client.auth=('admin','test-password-1234')
+        with engine.begin() as c:
+            i=add_material(c,'표시수정적양파','kg','BOX',10)
+            save_rule(c,'표시수정적양파 원본',i,'BOX',10,True)
+            second=add_material(c,'가정렬확인','kg')
+            save_rule(c,'가정렬확인',second,'kg',1,True)
+        rows=[dict(row_type='goods',name='표시수정적양파 원본',quantity=2,unit='BOX',unit_price=30000,sum_amount=60000)]
+        slip=client.post('/upload',data={'csrf':TOKEN},files={'html':('a.html',make_html('V201-A','2051-01-01',rows))}).url.path
+        client.post(slip+'/process',data={'csrf':TOKEN,'confirm':'yes','mode':'pending'})
+        with engine.connect() as c:
+            rid=c.execute(select(records.c.id).where(records.c.material_id==i)).scalar_one()
+        params=dict(start='2051-01-01',end='2051-01-01',mid=i)
+        assert '3,000' in client.get('/prices',params=params).text
+        client.post(f'/records/{rid}/quantity',data={'csrf':TOKEN,'actual_quantity':'18'})
+        s=BeautifulSoup(client.get('/prices',params=params).text,'html.parser')
+        assert '3,333' in s.select_one('.price-set').text and '2BOX' in s.select_one('.price-set').text
+        plot=json.loads(s.select_one('#plot')['data-rows'])
+        assert plot[0]['q']==18 and plot[0]['v']==2 and plot[0]['a']==60000
+        x=load_workbook(io.BytesIO(client.get('/export.xlsx',params=params).content)).active
+        assert x['E2'].value==18 and x['F2'].value==60000 and abs(x['H2'].value-60000/18)<1e-8
+        for url in ['/materials','/rules']:
+            rows=BeautifulSoup(client.get(url).text,'html.parser').select('[data-table-search] tbody tr')
+            names=[r.select_one('td').get_text(strip=True) for r in rows]
+            from app.main import korean_key
+            assert names==sorted(names,key=korean_key)
+
+def test_v203_previous_purchase_and_period_label(monkeypatch):
+    from bs4 import BeautifulSoup
+    import app.main as main
+    from datetime import datetime as original_datetime
+    class FixedTime(original_datetime):
+        @classmethod
+        def now(cls,tz=None):
+            return cls(2099,12,22,9,tzinfo=tz)
+    monkeypatch.setattr(main,'datetime',FixedTime)
+    with TestClient(app) as client:
+        client.auth=('admin','test-password-1234')
+        with engine.begin() as c:
+            mid=add_material(c,'직전매입일검증','kg')
+            save_rule(c,'직전매입일검증 원본',mid,'kg',1,True)
+            c.execute(insert(records),[
+                dict(day=date(2099,12,d),material_id=mid,original_name='직전매입일검증',quantity=q,amount=a)
+                for d,q,a in [(19,4,40000),(21,-1,-1000),(22,1,20000),(23,3,30000)]
+            ])
+        def parse(url):return BeautifulSoup(client.get(url).text,'html.parser')
+        s=parse('/')
+        assert s.select_one('.purchase-period').text=='2099-12-22'
+        prev=next(a for a in s.select('.tabs a') if a.text=='직전 매입일')
+        assert prev['href']=='?start=2099-12-19&end=2099-12-19&mid=0'
+        s=parse('/'+prev['href'])
+        assert s.select_one('.purchase-period').text=='2099-12-19'
+        assert '40,000' in s.select_one('.cards .card').text
+        assert parse('/?start=2099-12-01&end=2099-12-20').select_one('.purchase-period').text=='2099-12-01 ~ 12-20'
+        assert parse('/?start=2098-12-01&end=2099-01-01').select_one('.purchase-period').text=='2098-12-01 ~ 2099-01-01'
+        assert '어제' in parse('/records').select_one('.quick').text
+        for path in ['/materials','/rules']:
+            s=parse(path)
+            assert s.select_one('.settings-list > .settings-table-scroll > table > thead')
+            assert s.select_one('.settings-list > input[data-row-search]')
+        class EarlyTime(original_datetime):
+            @classmethod
+            def now(cls,tz=None):return cls(1901,1,1,9,tzinfo=tz)
+        monkeypatch.setattr(main,'datetime',EarlyTime)
+        disabled=parse('/').select_one('.tabs button[disabled]')
+        assert disabled.text=='직전 매입일'

@@ -44,6 +44,15 @@ def quantity_label(q,u=''):
     # A numeric unit such as 100g denotes a count of portions, not a suffix.
     return fmt(q)+((' × ' if u[0].isdigit() else ' ')+u if u else '')
 t.env.filters['quantity_label']=quantity_label
+def display_box(u):
+    return 'BOX' if unit(u)=='BOX' else (u or '')
+def compact_quantity_label(q,u=''):
+    if q is None:return '—'
+    u=display_box(u)
+    if not u:return fmt(q)
+    return fmt(q)+(' × ' if u[0].isdigit() else ' ' if u.startswith('(') else '')+u
+t.env.filters['compact_quantity_label']=compact_quantity_label
+t.env.filters['display_box']=display_box
 def money(x):
     if x is None:return '—'
     return f'{Decimal(str(x)).quantize(Decimal("1"),rounding=ROUND_HALF_UP):,}원'
@@ -471,11 +480,11 @@ def api_prices(start:str,end:str,mid:int=0,offset:int=0,limit:int=1000):
 
 from .analysis import collect, report
 
-def presets_for(today,kind):
+def presets_for(today,kind,previous_purchase=None):
     prev=today-timedelta(days=1)
     if kind=='prices':
         return [(f'최근 {n}일',today-timedelta(days=n-1),today) for n in (7,30,90)]
-    return [('오늘',today,today),('어제',prev,prev),('최근 7일',today-timedelta(days=6),today),('이번 달',today.replace(day=1),today)]
+    return [('오늘',today,today),('직전 매입일',previous_purchase,previous_purchase) if kind=='overview' else ('어제',prev,prev),('최근 7일',today-timedelta(days=6),today),('이번 달',today.replace(day=1),today)]
 
 @app.get('/',dependencies=[Depends(auth)])
 @app.get('/prices',dependencies=[Depends(auth)])
@@ -495,6 +504,9 @@ def overview(req:Request,start:str|None=None,end:str|None=None,mid:int=0,period:
             ms=get_materials(c)
             if single and not mid and ms:mid=ms[0]['id']
             if mid and not any(m['id']==mid for m in ms):raise ValueError('등록된 원물을 선택하세요.')
+            previous_purchase=None if single else c.execute(
+                select(func.max(records.c.day)).where(visible_record(),records.c.day<today)
+            ).scalar()
             rows=collect(c,ms,lo,hi,mid)
             pending,unposted=c.execute(select(func.count(),func.sum(lines.c.amount)).select_from(lines.join(slips)).where(
                 slips.c.cancelled==False,visible_line(),lines.c.status.not_in(['입력완료','미사용제외','음수제외']))).one()
@@ -505,7 +517,7 @@ def overview(req:Request,start:str|None=None,end:str|None=None,mid:int=0,period:
         plot=[dict(d=str(r['day']),a=float(r['a']),q=float(r['q']),v=float(r['v'])) for r in daily if r['q']]
         movers=sorted([r for r in rows if r['delta']],key=lambda r:-abs(r['delta']))
         return page(req,kind,ms=ms,start=lo,end=hi,mid=mid,span=(hi-lo).days+1,
-                    presets=presets_for(today,kind),item=item,plot=plot,offset=offset,size=size,n=len(daily),
+                    presets=presets_for(today,kind,previous_purchase),item=item,plot=plot,offset=offset,size=size,n=len(daily),
                     daily=daily[::-1][offset:offset+size],pending=pending,unposted=unposted or 0,
                     total=sum(r['a'] for r in rows),count=len(rows),movers=movers,
                     amount_top=sorted(rows,key=lambda r:-r['a'])[:10],qty_top=sorted(rows,key=lambda r:-r['v'])[:10],

@@ -24,8 +24,8 @@
 {% endif %}
 <button>저장</button></form></div>
 <div class="preview"><h2>미리보기</h2><div data-result aria-live="polite"></div></div></div></dialog>
-<section class="scroll" data-table-search><input type="search" class="searchbox" data-row-search placeholder="{{'표시 상품명 검색' if mat else '원본품명 또는 연결 원물 검색'}}"><p data-row-status hidden>검색 결과 없음</p>
-<table class="{{'materials-table' if mat}}"><thead><tr>{% for h in (['표시 상품명','기록단위','매입량 표시단위','표시단위당 수량','관리'] if mat else ['원본품명','연결 원물','원본단위','환산수량','상태','관리']) %}<th>{{h}}</th>{% endfor %}</tr></thead><tbody>
+<section class="settings-list" data-table-search><input type="search" class="searchbox" data-row-search placeholder="{{'상품명 검색' if mat else '원본품명 또는 연결 원물 검색'}}"><p data-row-status hidden>검색 결과 없음</p>
+<div class="settings-table-scroll"><table class="{{'materials-table' if mat}}"><thead><tr>{% for h in (['표시될 상품명','기록단위','매입량 표시단위','표시단위당 수량','관리'] if mat else ['원본품명','연결 원물','원본단위','환산수량','상태','관리']) %}<th>{{h}}</th>{% endfor %}</tr></thead><tbody>
 {% if mat %}{% for m in ms %}<tr data-search-row="{{m.name}}"><td><b>{{m.name}}</b></td><td>{{m.unit or '—'}}</td><td>{{m.display_unit or m.unit or '—'}}</td><td>{% if m.display_unit %}1 {{m.display_unit}} = {{m.display_factor|quantity_label(m.unit)}}{% else %}동일 단위{% endif %}</td><td><a href="?edit={{m.id}}">수정</a></td></tr>{% endfor %}
 {% else %}{% for r in rs %}<tr id="rule-{{r.id}}" data-search-row="{{r.original}} {{r.material_name or ''}}"><td><b>{{r.original}}</b></td><td>{{r.material_name or '연결 원물 없음'}}</td><td>{{r.unit or '제한 없음'}}</td><td>{{r.multiplier|num}}{% if r.base and normalize_unit(r.base)!=normalize_unit(r.unit) %}({{r.base}}){% endif %}</td><td><span class="{{'state-use' if r.active else 'state-unused'}}">{{'사용' if r.active else '미사용'}}</span></td><td><a href="?repair={{r.id}}#rule-{{r.id}}">수정</a></td></tr>{% endfor %}{% endif %}
-</tbody></table></section>
+</tbody></table></div></section>

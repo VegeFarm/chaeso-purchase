@@ -19,7 +19,6 @@ summary{cursor:pointer;color:#206c4a;font-weight:600}
 .state-use,.state-unused,#pending-lines .warntext{border-radius:12px;padding:4px 9px;font-size:13px}
 #pending-lines .warntext{background:#fff3dc;color:#8e5308}
 [data-search-row] .state-unused{background:#eef0f2;color:#52616b}
-.materials-table :is(th,td):first-child{display:none}
 .setup{display:grid;grid-template-columns:1.25fr 1fr;gap:24px;padding:24px}
 .setup>div,.entry>div{min-width:0}
 .entry{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
