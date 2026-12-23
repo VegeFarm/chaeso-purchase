@@ -57,6 +57,7 @@ def money(x):
     if x is None:return '—'
     return f'{Decimal(str(x)).quantize(Decimal("1"),rounding=ROUND_HALF_UP):,}원'
 t.env.filters['money']=money
+t.env.filters['balance']=shown_balance
 def price_label(value,unit=''):
     return money(value)+(('/'+unit) if value is not None and unit else '')
 t.env.filters['price_label']=price_label
