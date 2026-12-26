@@ -34,7 +34,7 @@ def source_rows():
 def eligible(r):
     return (r['line_id'] is not None and r['status']=='입력완료' and not r['cancelled'] and not r['legacy']
             and r['baseline'] is not None and r['source_quantity'] is not None and r['source_quantity']>0
-            and r['source_amount']==r['amount'] and r['day']==r['slip_day'] and r['amount']>=0
+            and r['source_amount']==r['amount'] and r['day']==r['slip_day'] and r['amount']>0
             and r['material_id']==r['line_material'] and key(r['original_name'])==key(r['original']))
 
 def preview(c,p):

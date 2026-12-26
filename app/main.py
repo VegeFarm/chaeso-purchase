@@ -249,11 +249,11 @@ def slip_page(req:Request,offset:int=0):
     offset=max(0,offset)
     with engine.connect() as c:
         has_lines=select(lines.c.id).where(lines.c.slip_id==slips.c.id).exists()
-        has_visible=select(lines.c.id).where(lines.c.slip_id==slips.c.id,visible_line()).exists()
+        has_visible=select(lines.c.id).where(lines.c.slip_id==slips.c.id,lines.c.quantity>=0,lines.c.amount>=0).exists()
         ss=c.execute(select(slips).where(or_(slips.c.legacy==True,~has_lines,has_visible)).order_by(slips.c.day.desc(),slips.c.id.desc()).offset(offset).limit(100)).mappings().all()
         stats={r[0]:r[1] for r in c.execute(select(lines.c.slip_id,func.count()).where(lines.c.slip_id.in_([x['id'] for x in ss]),visible_line(),lines.c.status.not_in(['입력완료','미사용제외','음수제외'])).group_by(lines.c.slip_id))}
         # Preserve the source total in DB; visible totals exclude negative lines.
-        adjusted={r[0]:r[1] for r in c.execute(select(lines.c.slip_id,func.sum(case((visible_line(),lines.c.amount),else_=0))).where(lines.c.slip_id.in_([x['id'] for x in ss])).group_by(lines.c.slip_id).having(func.sum(case((visible_line(),0),else_=1))>0))}
+        adjusted={r[0]:r[1] for r in c.execute(select(lines.c.slip_id,func.sum(case((visible_line(),lines.c.amount),else_=0))).where(lines.c.slip_id.in_([x['id'] for x in ss])).group_by(lines.c.slip_id).having(func.sum(case((or_(lines.c.quantity<0,lines.c.amount<0),1),else_=0))>0))}
         ss=[dict(x,shown_total=adjusted.get(x['id'],x['total'])) for x in ss]
     return page(req,'slips',ss=ss,stats=stats,offset=offset)
 @app.get('/slips/{i}',dependencies=[Depends(auth)])
@@ -262,18 +262,19 @@ def slip_detail(req:Request,i:int,duplicate:int=0):
         s=c.execute(select(slips).where(slips.c.id==i)).mappings().first()
         if not s:raise HTTPException(404)
         ls=get_lines(c,i);preview={}
-        hidden=c.execute(select(lines.c.id).where(lines.c.slip_id==i,~visible_line()).limit(1)).first() is not None
+        bonus_count=c.execute(select(func.count()).select_from(lines).where(lines.c.slip_id==i,lines.c.quantity>=0,lines.c.amount==0)).scalar_one()
+        hidden=c.execute(select(lines.c.id).where(lines.c.slip_id==i,or_(lines.c.quantity<0,lines.c.amount<0)).limit(1)).first() is not None
         for r in ls:
             if not s['cancelled'] and not s['legacy'] and r['status']!='입력완료':
                 if r['status']=='미사용제외':
                     out=reactivation_preview(c,r)
                     if out:preview[r['id']]=dict(out,reactivated=True)
                 else:
-                    try:preview[r['id']]=resolve(c,r)
+                    try:preview[r['id']]=resolve(c,r,preview=True)
                     except ValueError:preview[r['id']]={'status':'환산 확인 필요'}
         total=sum((r['amount'] for r in ls),Decimal(0));applied=Decimal(0) if s['cancelled'] else sum((r['amount'] for r in ls if r['status']=='입력완료'),Decimal(0))
         ms=get_materials(c) if preview else []
-    return page(req,'slip',ms=ms,s=s,ls=ls,preview=preview,duplicate=duplicate,total=total,applied=applied,shown_total=total if hidden else s['total'],check_total=not hidden)
+    return page(req,'slip',ms=ms,s=s,ls=ls,preview=preview,duplicate=duplicate,total=total,applied=applied,shown_total=total if hidden else s['total'],check_total=not hidden,bonus_count=bonus_count)
 @app.post('/slips/{i}/process',dependencies=[Depends(auth),Depends(csrf)])
 def slip_process(req:Request,i:int,mode:str=Form('pending'),confirm:str=Form('')):
     try:
@@ -358,7 +359,8 @@ def pending(req:Request,selected:int|None=None,applied:int|None=None,excluded:in
         for r in matches[react_offset:react_offset+500]:
             out=reactivation_preview(c,r)
             if out:reactivated_rows.append(dict(r,preview=out))
-    return page(req,'pending',selected=selected,rs=rs,applied=applied,excluded=excluded,remaining=remaining,pending_count=pending_count,missing=missing,orphan=orphan,inactive=inactive,reactivated_rows=reactivated_rows,react_count=react_count,react_offset=react_offset,reactivated=reactivated)
+        ms=get_materials(c) if rs else []
+    return page(req,'pending',ms=ms,selected=selected,rs=rs,applied=applied,excluded=excluded,remaining=remaining,pending_count=pending_count,missing=missing,orphan=orphan,inactive=inactive,reactivated_rows=reactivated_rows,react_count=react_count,react_offset=react_offset,reactivated=reactivated)
 @app.post('/pending/selected',dependencies=[Depends(auth),Depends(csrf)])
 def pending_selected(req:Request,line_ids:list[int]=Form(default=[]),confirm:str=Form('')):
     try:
@@ -527,7 +529,7 @@ def overview(req:Request,start:str|None=None,end:str|None=None,mid:int=0,period:
 
 @app.post('/slips/{i}/line/{line_id}',dependencies=[Depends(auth),Depends(csrf)])
 def post_line(req:Request,i:int,line_id:int,material_id:int=Form(...),multiplier:str=Form(...),
-              scope:str=Form(...),confirm:str=Form('')):
+              scope:str=Form(...),confirm:str=Form(''),origin_page:str=Form('')):
     try:
         if confirm!='yes' or scope not in ('once','future'):raise ValueError('적용 범위와 품목을 확인하세요.')
         with engine.begin() as c:
@@ -543,7 +545,7 @@ def post_line(req:Request,i:int,line_id:int,material_id:int=Form(...),multiplier
             if scope=='future':save_rule(c,r['original'],material_id,r['unit'],m,True,True)
             apply_line(c,s,r,out)
             log(c,'명세서 품목 반영',dict(line_id=line_id,scope=scope,**out))
-        return go(f'/slips/{i}')
+        return go('/pending#pending-lines' if origin_page=='pending' else f'/slips/{i}')
     except Exception as e:return err(req,e)
 
 from . import bulk_quantity as bq

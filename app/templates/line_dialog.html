@@ -1,0 +1,10 @@
+<dialog id="line" class="editor"><div class="vhead"><h2>품목 확인</h2><button data-close class="alt">닫기</button></div>
+<form data-slip="{{s.id if view=="slip" else ""}}" method="post">{{token()}}<input type="hidden" name="origin_page" value="{{view}}">
+<div class="paper" id="origin"></div>
+<p id="unit-warning" class="warntext" hidden></p>
+<p>연결 원물　{{picker(ms)}}</p><label>환산수량 <input name="multiplier" inputmode="decimal" required></label>
+<p class="note" id="conversion"></p>
+<label><input type="radio" name="scope" value="once" checked> 이번 명세서만</label>
+<label><input type="radio" name="scope" value="future"> 다음 명세서에도 같은 규칙 적용</label>
+<p><label><input type="checkbox" required name="confirm" value="yes"> 연결 원물과 환산수량을 확인했습니다.</label></p>
+<button>이 품목 매입 반영</button></form></dialog>

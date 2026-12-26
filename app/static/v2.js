@@ -71,10 +71,18 @@ document.addEventListener('DOMContentLoaded',()=>{
    const form=dialog.querySelector('form'), f=form.elements;
    for(const b of document.querySelectorAll('[data-line]'))b.onclick=()=>{
      const d=b.dataset;
-     form.action='/slips/'+form.dataset.slip+'/line/'+d.line;
+     form.action='/slips/'+(d.slip||form.dataset.slip)+'/line/'+d.line;
      f.material_id.onchange=null;
      if(form.onchosen)f.material_id.removeEventListener('chosen',form.onchosen);
-     form.onchosen=()=>suggest(f.material_id,d.source,f.multiplier);
+     form.onchosen=()=>{
+       if(d.mid && f.material_id.value===d.mid){
+         f.multiplier.value=d.factor;
+         f.multiplier.dispatchEvent(new Event('input',{bubbles:true}));
+       }else suggest(f.material_id,d.source,f.multiplier);
+     };
+     const warning=$('#unit-warning');
+     warning.hidden=!d.ruleUnit;
+     warning.textContent=d.ruleUnit?'단위 불일치 · 기존 '+d.ruleUnit+' / 명세서 '+d.source+' · 실제 환산수량을 확인하세요.':'';
      f.material_id.addEventListener('chosen',form.onchosen);
      f.scope.value='once';
      f.confirm.checked=false;

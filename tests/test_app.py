@@ -1117,3 +1117,55 @@ def test_v205_all_period_and_repeat_safety():
         assert '3건을 기존 수량으로 복원' in client.post(f'/records/bulk/{batch_id}/restore',data={'csrf':TOKEN,'confirm':'yes'}).text
         assert state()==before
         assert len(preview().select('input[name=record_ids]'))==3
+
+
+def test_bonus_exclusion_and_existing_zero_record():
+    with TestClient(app) as client:
+        client.auth=('admin','test-password-1234')
+        def row(n,a):
+            return dict(row_type='goods',name=n,quantity=3,unit='EA',sum_amount=a)
+        data=make_html('COMP-206','2051-10-01',[row('유상206',6000),row('보상206',0),row('공란206',0)])
+        data=data.replace(b'&quot;sum_amount&quot;: 0}',b'&quot;sum_amount&quot;: &quot; &quot;}',1)
+        with engine.begin() as c:
+            mid=add_material(c,'유상206','kg')
+            save_rule(c,'유상206',mid,'EA',2,True)
+            save_rule(c,'보상206',mid,'EA',2,True)
+            sid,_=stage(c,data)
+            process(c,sid)
+            ids=c.execute(select(lines.c.id).where(lines.c.slip_id==sid,lines.c.status=='보상제외')).scalars().all()
+            assert len(ids)==2
+            assert c.execute(select(records.c.quantity).where(records.c.material_id==mid)).scalar_one()==6
+            c.execute(insert(records).values(day=date(2051,10,1),material_id=mid,quantity=30,amount=0,original_name='예전보상206',line_id=ids[0]))
+        assert '보상 품목 2건' in client.get(f'/slips/{sid}').text
+        assert '공란206' not in client.get('/pending').text
+        result=client.get('/api/v1/daily-prices',params=dict(start='2051-10-01',end='2051-10-01',mid=mid)).json()
+        assert len(result)==1 and Decimal(result[0]['quantity'])==6 and Decimal(result[0]['unit_price'])==1000
+        client.post(f'/slips/{sid}/line/{ids[1]}',data=dict(csrf=TOKEN,material_id=mid,multiplier=2,confirm='yes',scope='once'))
+        with engine.connect() as c:
+            assert not c.execute(select(records.c.id).where(records.c.line_id==ids[1])).first()
+
+
+def test_pending_once_factor_and_duplicate():
+    from bs4 import BeautifulSoup
+    with TestClient(app) as client:
+        client.auth=('admin','test-password-1234')
+        original='검증206적양파(15K)'
+        with engine.begin() as c:
+            mid=add_material(c,'검증206적양파','kg')
+            save_rule(c,original,mid,'EA',15,True)
+            sid,_=stage(c,make_html('ONCE-206','2051-10-02',[dict(row_type='goods',name=original,quantity=3,unit='BOX',sum_amount=66000)]))
+            process(c,sid)
+            line=c.execute(select(lines).where(lines.c.slip_id==sid)).mappings().one()
+            assert line['status']=='단위 불일치' and line['applied_multiplier'] is None
+        for url in ['/pending',f'/slips/{sid}']:
+            page=BeautifulSoup(client.get(url).text,'html.parser')
+            btn=page.select_one(f'button[data-original="{original}"]')
+            assert btn['data-factor']=='15' and btn['data-rule-unit']=='EA'
+            assert page.select_one('#line [value=once][checked]')
+        payload=dict(csrf=TOKEN,material_id=mid,multiplier=15,confirm='yes',scope='once',origin_page='pending')
+        path=f"/slips/{sid}/line/{line['id']}"
+        assert client.post(path,data=payload,follow_redirects=False).headers['location']=='/pending#pending-lines'
+        client.post(path,data=payload)
+        with engine.connect() as c:
+            assert c.execute(select(records.c.quantity,records.c.amount).where(records.c.line_id==line['id'])).one()==(45,66000)
+            assert c.execute(select(rules.c.unit,rules.c.multiplier).where(rules.c.material_id==mid)).one()==('EA',15)

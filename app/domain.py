@@ -118,7 +118,10 @@ def parse_html(data):
     obj=json.loads(tag['value']);slip=obj.get('slip') or {};n=name(slip.get('trade_slip_de_no') or slip.get('trade_slip_no'));d=day(slip.get('date'));rows=[]
     for x in obj.get('goods',[]):
         if x.get('row_type')!='goods':continue
-        q=number(x.get('quantity'));a=number(x.get('sum_amount'));p=number(x.get('unit_price')) if x.get('unit_price') not in (None,'') else None
+        q=number(x.get('quantity'));raw_amount=x.get('sum_amount')
+        a=Decimal(0) if raw_amount is None or not str(raw_amount).strip() else number(raw_amount)
+        price=x.get('unit_price')
+        p=number(price) if price is not None and str(price).strip() else None
         # Preserve original rows for backup; negative items are excluded from operations.
         rows.append(dict(original=name(x.get('name')),unit=unit(x.get('unit')),quantity=q,amount=a,original_unit_price=p))
     if not rows:raise ValueError('품목 행이 없습니다.')
@@ -126,13 +129,18 @@ def parse_html(data):
     return n,d,t,rows,obj
 
 def visible_line():
-    return and_(lines.c.quantity>=0,lines.c.amount>=0)
+    return and_(lines.c.quantity>=0,lines.c.amount>0)
 
 def visible_record():
-    return and_(records.c.quantity>=0,records.c.amount>=0)
+    return and_(records.c.quantity>=0,records.c.amount>0)
 
 def negative_line(r):
     return r['quantity']<0 or r['amount']<0
+
+def excluded_status(r):
+    if negative_line(r):return '음수제외'
+    if r['amount']==0:return '보상제외'
+    return None
 
 def statement_balance(obj):
     value=(obj.get('amount') or {}).get('last')
@@ -169,14 +177,17 @@ def stage(c,data):
         c.execute(update(slips).where(slips.c.id==i).values(**values))
     else:
         i=c.execute(insert(slips).values(expense_linked=True,**values).returning(slips.c.id)).scalar_one()
-    c.execute(insert(lines),[dict(r,slip_id=i,status='음수제외' if negative_line(r) else '대기') for r in rows]);log(c,'취소 전표 재등록 대기' if existing else '전표 등록 대기',{'number':n,'rows':len(rows)});return i,True
+    c.execute(insert(lines),[dict(r,slip_id=i,status=excluded_status(r) or '대기') for r in rows]);log(c,'취소 전표 재등록 대기' if existing else '전표 등록 대기',{'number':n,'rows':len(rows)});return i,True
 
-def resolve(c,r):
-    if negative_line(r):return {'status':'음수제외'}
+def resolve(c,r,*,preview=False):
+    if excluded_status(r):return {'status':excluded_status(r)}
     rule=c.execute(select(rules).where(rules.c.name_key==key(r['original']))).mappings().first()
     if rule is None:return {'status':'미등록상품'}
     i=rule['material_id'];n=c.execute(select(materials.c.name).where(materials.c.id==i)).scalar_one()
-    return resolve_rule(r,rule,n)
+    result=resolve_rule(r,rule,n)
+    if preview and result['status']=='단위 불일치':
+        result.update(suggested_factor=rule['multiplier'],rule_unit=rule['unit'])
+    return result
 
 def resolve_rule(r,rule,n):
     i=rule['material_id']
@@ -189,7 +200,7 @@ def resolve_rule(r,rule,n):
 
 def reactivation_preview(c,r):
     # Only formerly excluded lines whose original-name rule is currently active.
-    if r['status']!='미사용제외' or negative_line(r) or r['manual_quantity'] is not None:return None
+    if r['status']!='미사용제외' or excluded_status(r) or r['manual_quantity'] is not None:return None
     if c.execute(select(records.c.id).where(records.c.line_id==r['id'])).first():return None
     rule=c.execute(select(rules.c.active).where(rules.c.name_key==key(r['original']))).scalar_one_or_none()
     if not rule:return None
@@ -207,8 +218,9 @@ def process(c,i,bulk=False):
     rs=c.execute(select(lines).where(lines.c.slip_id==i)).mappings().all()
     for r in rs:
         # Preserve posted records and manual corrections during registration.
-        if negative_line(r):
-            c.execute(update(lines).where(lines.c.id==r['id']).values(status='음수제외'))
+        if excluded_status(r):
+            if r['status']!='입력완료' and r['status']!=excluded_status(r):
+                c.execute(update(lines).where(lines.c.id==r['id']).values(status=excluded_status(r)))
             continue
         if r['manual_quantity'] is not None or r['status']=='입력완료':continue
         if r['status']=='미사용제외':
@@ -256,7 +268,7 @@ def cancel(c,i):
 
 
 def correct_record_quantity(c,record_id,actual=None):
-    r=c.execute(select(records).where(records.c.id==record_id)).mappings().first()
+    r=c.execute(select(records).where(records.c.id==record_id,visible_record())).mappings().first()
     if not r or r['line_id'] is None:raise ValueError('전표와 연결된 신규 매입기록만 수정할 수 있습니다.')
     l=c.execute(select(lines,slips.c.cancelled,slips.c.legacy,slips.c.number.label('slip_number')).join(slips).where(lines.c.id==r['line_id'])).mappings().one()
     if l['cancelled'] or l['legacy'] or l['status']!='입력완료' or l['converted_quantity'] is None:raise ValueError('정상 반영된 전표만 수정할 수 있습니다.')

@@ -41,7 +41,7 @@ details [data-result]>strong{font-size:15px}
 .steps{display:flex;gap:5px;margin:16px 0}
 .steps>*{flex:1;text-align:center;border-radius:9px;background:#e6ede9;padding:12px 4px}
 .steps b{background:#226e4d;color:white}
-.actions{display:flex;flex-direction:row-reverse;justify-content:space-between}
+.actions{display:flex;justify-content:flex-end;gap:10px}
 #pending-filters{margin:14px 0;gap:6px}
 #pending-filters button{font-size:13px}
 .scroll:has(table){max-height:76vh}
