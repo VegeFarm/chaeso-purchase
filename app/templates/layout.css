@@ -62,6 +62,6 @@ body>main{margin:0;padding:14px}.vhead h1{font-size:23px}
 .bulk-period-mode{grid-column:1/-1}.bulk-period-options{display:flex;gap:16px;flex-wrap:wrap;align-items:center}.bulk-period-options label{display:inline-flex;gap:5px;align-items:center;font-weight:500;margin:0}.bulk-criteria [hidden]{display:none!important}
 
 /* Keep headers within each table's own horizontal and vertical scroll area. */
-main .scroll:has(table){max-height:70vh;overflow:auto;position:relative;isolation:isolate}
-main .scroll table{overflow:visible;border-collapse:separate;border-spacing:0}
+main .scroll:has(> table){max-height:70vh;overflow:auto;position:relative;isolation:isolate;padding:0}
+main .scroll > table{margin:0;overflow:visible;border-collapse:separate;border-spacing:0}
 main .scroll table th{position:sticky;top:0;z-index:2;background:#f0f3f7;box-shadow:0 1px 0 #dce3e7}

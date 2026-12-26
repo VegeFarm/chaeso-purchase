@@ -551,18 +551,20 @@ def test_negative_items_hidden_and_not_applied():
         r=client.post('/upload',data={'csrf':TOKEN},files={'html':('a.html',make_html('NEG-MIX','2041-01-02',[row('음수테스트정상',2,2000),row('음수수량품목',-1,-9000),row('음수금액품목',1,-100),row('음수수량양수금액',-2,100)]))})
         path=r.url.path
         assert '음수테스트정상' in r.text and '대기 → 입력완료' in r.text
-        for n in ['음수수량품목','음수금액품목','음수수량양수금액','-9,000원']:assert n not in r.text
-        assert '전표 총액 2,000원' in r.text
+        for n in ['음수수량품목','음수금액품목','음수수량양수금액']:assert n not in r.text
+        assert '전표 총액 -7,000원' in r.text and '품목 합계 -7,000원' in r.text
         pending=client.get('/pending').text
         for n in ['음수과거품목','음수수량품목','음수금액품목','음수수량양수금액']:assert n not in pending
         listing=client.get('/slips').text
-        assert 'NEG-OLD' not in listing and 'NEG-MIX' in listing and '2,000원' in listing
+        assert 'NEG-OLD' in listing and 'NEG-MIX' in listing and '-7,000원' in listing
         for mode in ['pending','pending']:
             r=client.post(path+'/process',data={'csrf':TOKEN,'mode':mode,'confirm':'yes'});assert '입력완료' in r.text
         client.post('/pending/process',data={'csrf':TOKEN,'confirm':'yes'})
         r=client.post('/upload',data={'csrf':TOKEN},files={'html':('a.html',make_html('NEG-ONLY','2041-01-03',[row('음수전용품목',-1,-9000)]))})
         assert '반영할 품목이 없습니다' in r.text and '음수전용품목' not in r.text
-        assert 'NEG-ONLY' not in client.get('/slips').text
+        assert 'NEG-ONLY' in client.get('/slips').text and '전표 총액 -9,000원' in r.text
+        assert 'value="cancel"' in r.text and 'value="pending"' not in r.text
+        assert '취소됨' in client.post(r.url.path+'/process',data={'csrf':TOKEN,'mode':'cancel','confirm':'yes'}).text
         with engine.connect() as c:
             sid2=c.execute(select(slips.c.id).where(slips.c.number=='NEG-MIX')).scalar_one()
             assert c.execute(select(func.count()).select_from(lines).where(lines.c.slip_id==sid2)).scalar_one()==4

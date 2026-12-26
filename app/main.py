@@ -248,13 +248,14 @@ def upload(req:Request,url:str=Form(''),html:UploadFile|None=File(None)):
 def slip_page(req:Request,offset:int=0):
     offset=max(0,offset)
     with engine.connect() as c:
-        has_lines=select(lines.c.id).where(lines.c.slip_id==slips.c.id).exists()
-        has_visible=select(lines.c.id).where(lines.c.slip_id==slips.c.id,lines.c.quantity>=0,lines.c.amount>=0).exists()
-        ss=c.execute(select(slips).where(or_(slips.c.legacy==True,~has_lines,has_visible)).order_by(slips.c.day.desc(),slips.c.id.desc()).offset(offset).limit(100)).mappings().all()
+        ss=c.execute(select(slips).order_by(slips.c.day.desc(),slips.c.id.desc()).offset(offset).limit(100)).mappings().all()
         stats={r[0]:r[1] for r in c.execute(select(lines.c.slip_id,func.count()).where(lines.c.slip_id.in_([x['id'] for x in ss]),visible_line(),lines.c.status.not_in(['입력완료','미사용제외','음수제외'])).group_by(lines.c.slip_id))}
-        # Preserve the source total in DB; visible totals exclude negative lines.
-        adjusted={r[0]:r[1] for r in c.execute(select(lines.c.slip_id,func.sum(case((visible_line(),lines.c.amount),else_=0))).where(lines.c.slip_id.in_([x['id'] for x in ss])).group_by(lines.c.slip_id).having(func.sum(case((or_(lines.c.quantity<0,lines.c.amount<0),1),else_=0))>0))}
-        ss=[dict(x,shown_total=adjusted.get(x['id'],x['total'])) for x in ss]
+        # Match the expense ledger. Use a signed line sum only for missing transfer totals.
+        ids=[x['id'] for x in ss if x['total'] is None]
+        fallback=dict(c.execute(select(lines.c.slip_id,func.sum(lines.c.amount))
+            .where(lines.c.slip_id.in_(ids)).group_by(lines.c.slip_id)
+            .having(or_(func.min(lines.c.quantity)<0,func.min(lines.c.amount)<0))).all()) if ids else {}
+        ss=[dict(x,shown_total=fallback.get(x['id'],x['total'])) for x in ss]
     return page(req,'slips',ss=ss,stats=stats,offset=offset)
 @app.get('/slips/{i}',dependencies=[Depends(auth)])
 def slip_detail(req:Request,i:int,duplicate:int=0):
@@ -263,7 +264,8 @@ def slip_detail(req:Request,i:int,duplicate:int=0):
         if not s:raise HTTPException(404)
         ls=get_lines(c,i);preview={}
         bonus_count=c.execute(select(func.count()).select_from(lines).where(lines.c.slip_id==i,lines.c.quantity>=0,lines.c.amount==0)).scalar_one()
-        hidden=c.execute(select(lines.c.id).where(lines.c.slip_id==i,or_(lines.c.quantity<0,lines.c.amount<0)).limit(1)).first() is not None
+        excluded_count,excluded_amount=c.execute(select(func.count(),func.sum(lines.c.amount))
+            .where(lines.c.slip_id==i,or_(lines.c.quantity<0,lines.c.amount<0))).one()
         for r in ls:
             if not s['cancelled'] and not s['legacy'] and r['status']!='입력완료':
                 if r['status']=='미사용제외':
@@ -273,8 +275,9 @@ def slip_detail(req:Request,i:int,duplicate:int=0):
                     try:preview[r['id']]=resolve(c,r,preview=True)
                     except ValueError:preview[r['id']]={'status':'환산 확인 필요'}
         total=sum((r['amount'] for r in ls),Decimal(0));applied=Decimal(0) if s['cancelled'] else sum((r['amount'] for r in ls if r['status']=='입력완료'),Decimal(0))
+        total+=excluded_amount or Decimal(0)
         ms=get_materials(c) if preview else []
-    return page(req,'slip',ms=ms,s=s,ls=ls,preview=preview,duplicate=duplicate,total=total,applied=applied,shown_total=total if hidden else s['total'],check_total=not hidden,bonus_count=bonus_count)
+    return page(req,'slip',ms=ms,s=s,ls=ls,preview=preview,duplicate=duplicate,total=total,applied=applied,shown_total=total if excluded_count and s['total'] is None else s['total'],check_total=True,excluded_count=excluded_count,excluded_amount=excluded_amount,bonus_count=bonus_count)
 @app.post('/slips/{i}/process',dependencies=[Depends(auth),Depends(csrf)])
 def slip_process(req:Request,i:int,mode:str=Form('pending'),confirm:str=Form('')):
     try:
