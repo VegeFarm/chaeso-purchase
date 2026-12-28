@@ -5,7 +5,10 @@ from datetime import datetime,date,timedelta
 from zoneinfo import ZoneInfo
 from fastapi import FastAPI,Request,Depends,HTTPException,Form,UploadFile,File
 from fastapi.security import HTTPBasic,HTTPBasicCredentials
-from fastapi.responses import HTMLResponse,RedirectResponse,StreamingResponse,JSONResponse
+from fastapi.responses import HTMLResponse,RedirectResponse,StreamingResponse,JSONResponse,Response
+from starlette.concurrency import run_in_threadpool
+from uuid import uuid4
+from . import inventory_bridge as inv
 from fastapi.templating import Jinja2Templates
 from fastapi.staticfiles import StaticFiles
 from openpyxl.cell import WriteOnlyCell
@@ -27,11 +30,14 @@ def csrf(csrf:str=Form(...)):
     if not hmac.compare_digest(csrf,TOKEN):raise HTTPException(403,'요청 검증 실패')
 @asynccontextmanager
 async def lifespan(app):
-    init();yield
-app=FastAPI(title='채소팜 매입관리',lifespan=lifespan,docs_url=None,redoc_url=None,openapi_url=None)
+    init()
+    inv.start()
+    try:yield
+    finally:inv.stop()
+app=FastAPI(title='채소팜 매입·재고관리' if inv.ENABLED else '채소팜 매입관리',lifespan=lifespan,docs_url=None,redoc_url=None,openapi_url=None)
 app.mount('/static', StaticFiles(directory=os.path.join(os.path.dirname(__file__),'static')), name='static')
 t=Jinja2Templates(directory=os.path.join(os.path.dirname(__file__),'templates'))
-t.env.globals.update(rm=code,csrf=TOKEN,normalize_unit=unit)
+t.env.globals.update(rm=code,csrf=TOKEN,normalize_unit=unit,inventory_enabled=inv.ENABLED)
 def fmt(x):
     if x is None:return '—'
     if isinstance(x,(int,float,Decimal)):
@@ -69,13 +75,76 @@ def korean_key(x):
 
 @app.middleware('http')
 async def headers(req,call_next):
-    r=await call_next(req);r.headers['Cache-Control']='no-store';r.headers['X-Content-Type-Options']='nosniff';r.headers['X-Frame-Options']='DENY';r.headers['Referrer-Policy']='no-referrer';r.headers['Content-Security-Policy']="default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";return r
+    r=await call_next(req)
+    r.headers['Cache-Control']='no-store'
+    r.headers['X-Content-Type-Options']='nosniff'
+    r.headers['Referrer-Policy']='no-referrer'
+    frame=req.url.path.startswith('/inventory/frame/')
+    r.headers['X-Frame-Options']='SAMEORIGIN' if frame else 'DENY'
+    if frame:
+        r.headers['Content-Security-Policy']="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'self'; base-uri 'none'; object-src 'none'"
+    else:
+        r.headers['Content-Security-Policy']="default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"+("; frame-src 'self'" if inv.ENABLED else '')
+    return r
 @app.get('/health')
 def health():
     try:
         with engine.connect() as c:c.execute(select(lock.c.id)).scalar_one()
+        if not inv.healthy():return JSONResponse({'ok':False,'inventory':'unavailable'},503)
         return {'ok':True}
     except Exception:return JSONResponse({'ok':False},503)
+
+@app.get('/inventory/{view}',dependencies=[Depends(auth)])
+def inventory_view(req:Request,view:str):
+    if not inv.ENABLED or view not in ('today','flow'):raise HTTPException(404)
+    return page(req,'inventory_today' if view=='today' else 'inventory_flow',inventory_hash='overview' if view=='today' else 'detail')
+
+@app.get('/inventory/frame/{asset:path}',dependencies=[Depends(auth)])
+def inventory_frame(asset:str):
+    if not inv.ENABLED:raise HTTPException(404)
+    if asset not in ('','app.js','inventory-trend.js','inventory-trend.css'):raise HTTPException(404)
+    try:
+        r=inv.request('/'+asset)
+    except inv.InventoryUnavailable as exc:
+        return HTMLResponse(str(exc),status_code=503)
+    return Response(r.content,status_code=r.status_code,headers={'Content-Type':r.headers.get('Content-Type','application/octet-stream')})
+
+async def inventory_forward(req:Request,operation:str,stock=False):
+    if not inv.ENABLED:raise HTTPException(404)
+    if req.method=='POST':
+        chunks=[];size=0
+        async for chunk in req.stream():
+            size+=len(chunk)
+            if size>400000:raise HTTPException(413,'요청 크기 초과')
+            chunks.append(chunk)
+        body=b''.join(chunks)
+    else:body=None
+    hdr={}
+    for key in ('Content-Type','X-Farm'):
+        if key in req.headers:hdr[key]=req.headers[key]
+    if stock:
+        bearer=req.headers.get('Authorization','')
+        if not bearer.startswith('Bearer '):return JSONResponse({'error':'stock 인증 필요'},401)
+        hdr['Authorization']=bearer
+    params={'date':req.query_params['date']} if operation=='archive' and 'date' in req.query_params else None
+    try:
+        r=await run_in_threadpool(lambda:inv.request('/api/'+operation,req.method,body=body,headers=hdr,params=params))
+    except inv.InventoryUnavailable as exc:
+        return JSONResponse({'error':str(exc)},503)
+    return Response(r.content,status_code=r.status_code,headers={'Content-Type':r.headers.get('Content-Type','application/json')})
+
+@app.api_route('/inventory/api/{operation}',methods=['GET','POST'],dependencies=[Depends(auth)])
+async def inventory_api(req:Request,operation:str):
+    if operation not in ('state','archive','edit','close','undo','retry','ack'):raise HTTPException(404)
+    return await inventory_forward(req,operation)
+
+@app.get('/api/stock')
+async def inventory_stock(req:Request):
+    return await inventory_forward(req,'stock',True)
+
+@app.post('/api/register')
+async def inventory_register(req:Request):
+    return await inventory_forward(req,'register',True)
 def page(req,view,**kw):
     count=kw.get('pending_count',kw.get('pending'))
     if count is None and view!='error':
@@ -195,11 +264,55 @@ def home(req:Request,start:str|None=None,end:str|None=None,mid:int=0,offset:int=
         return page(req,'home',preset=period or ('today' if start==end==str(today) else ''),today=today,total=total,month=month,count=count,pending=pending,ms=ms,start=start,end=end,mid=mid,offset=offset,n=n,rs=rs,summaries=summaries,amount=amount,qty=(summaries[0]['display_q'] if summaries else Decimal(0)) if mid else None,avg=avg,selected=selected,price_unit=price_unit,display_unit=display_unit,chart=chart,amount_top=amount_top,qty_top=qty_top,analysis=analysis)
     except Exception as e:return err(req,e)
 @app.get('/materials',dependencies=[Depends(auth)])
-def material_page(req:Request,edit:int=0):
+def materials_page(req:Request,edit:int=0,inventory_edit:int=0,seed_name:str=''):
     with engine.connect() as c:
         ms=get_materials(c)
         locked=set(c.execute(select(records.c.material_id).union(select(rules.c.material_id))).scalars())
-    return page(req,'materials',ms=ms,locked=locked,edit=edit,focus=next((m for m in ms if m['id']==edit),None))
+    kw={}
+    if inv.ENABLED:
+        try:
+            state=inv.master_state()
+            links={x['id']:x for x in state['setup'] if x.get('id')}
+            raw={m['id']:m for m in state['materials']}
+            pending=[x for x in state['setup'] if not x.get('id')]
+            seeds={x['name']:x for x in state['seed']}
+            selected=links.get(inventory_edit)
+            material=raw.get(inventory_edit)
+            default_name=selected['name'] if selected else (seed_name if any(x['name']==seed_name for x in pending) else next((x['name'] for x in pending if material and x['name']==material['name']),''))
+            kw=dict(inventory=state,inventory_links=links,inventory_raw=raw,inventory_pending=pending,inventory_seeds=seeds,inventory_focus=material,inventory_link=selected,inventory_default_name=default_name)
+        except inv.InventoryUnavailable as exc:
+            kw=dict(inventory_error=str(exc))
+    return page(req,'materials',ms=ms,locked=locked,edit=edit,focus=next((m for m in ms if m['id']==edit),None),**kw)
+
+@app.post('/materials/inventory',dependencies=[Depends(auth),Depends(csrf)])
+def inventory_material_save(req:Request,version:str=Form(...),work_date:str=Form(...),material_id:int=Form(...),
+                            seed_name:str=Form(''),stock_name:str=Form(''),stock_unit:str=Form(''),
+                            quantity_per_stock:str=Form(''),box:str=Form(''),opening:str=Form(''),
+                            action:str=Form('save')):
+    if not inv.ENABLED:raise HTTPException(404)
+    try:
+        state=inv.master_state()
+        material=next((m for m in state['materials'] if m['id']==material_id),None)
+        if not material:raise ValueError('원물이 없습니다.')
+        if action not in ('save','disable'):raise ValueError('지원하지 않는 작업')
+        inv.master_write('masterSave',{'version':version,'date':work_date,'requestId':str(uuid4()),
+            'disable':action=='disable','item':{'id':material_id,'name':seed_name or material['name'],
+            'alias':stock_name,'unit':stock_unit,'quantityPerStock':quantity_per_stock,'box':box,'opening':opening}})
+        return go('/materials#inventory-management')
+    except (ValueError,inv.InventoryUnavailable) as e:
+        return page(req,'error',message=str(e))
+
+@app.post('/materials/inventory/start',dependencies=[Depends(auth),Depends(csrf)])
+def inventory_material_start(req:Request,version:str=Form(...),work_date:str=Form(...),operation:str=Form(...),confirm:str=Form('')):
+    if not inv.ENABLED:raise HTTPException(404)
+    try:
+        if confirm!='yes' or operation not in ('masterSuggest','masterActivate'):
+            raise ValueError('기초재고 및 단위를 확인해 주세요.')
+        inv.master_write(operation,{'version':version,'date':work_date,'requestId':str(uuid4())})
+        return go('/inventory/today' if operation=='masterActivate' else '/materials#inventory-management')
+    except (ValueError,inv.InventoryUnavailable) as e:
+        return page(req,'error',message=str(e))
+
 @app.post('/materials',dependencies=[Depends(auth),Depends(csrf)])
 def material_add(req:Request,material_name:str=Form(...),base_unit:str=Form(''),display_unit:str=Form(''),display_factor:str=Form('')):
     try:
@@ -207,7 +320,7 @@ def material_add(req:Request,material_name:str=Form(...),base_unit:str=Form(''),
             serialize(c)
             if lookup(c,material_name):raise ValueError('이미 등록된 원물 또는 과거 이름입니다.')
             i=add_material(c,material_name,base_unit,display_unit,display_factor);log(c,'원물 생성',{'code':code(i),'name':material_name})
-        return go('/materials')
+        return go(f'/materials?inventory_edit={i}#inventory-management' if inv.ENABLED else '/materials')
     except Exception as e:return err(req,e)
 @app.post('/materials/{i}',dependencies=[Depends(auth),Depends(csrf)])
 def material_edit(req:Request,i:int,material_name:str=Form(...),base_unit:str=Form(''),display_unit:str=Form(''),display_factor:str=Form('')):
@@ -216,6 +329,12 @@ def material_edit(req:Request,i:int,material_name:str=Form(...),base_unit:str=Fo
             serialize(c)
             old=c.execute(select(materials.c.unit).where(materials.c.id==i)).scalar_one()
             display_units(base_unit,display_unit,display_factor)
+            if inv.ENABLED and old!=base_unit.strip():
+                stored=c.execute(text('SELECT body FROM cf_inventory_head WHERE id=1')).scalar_one_or_none()
+                if stored:
+                    head=json.loads(stored)
+                    if head.get('active') and any(x.get('id')==i for x in head.get('setup',[])):
+                        raise ValueError('운영 중 재고 연결 원물의 기록단위는 이력 보호를 위해 변경할 수 없습니다.')
             if old and old!=base_unit.strip() and (c.execute(select(records.c.id).where(records.c.material_id==i).limit(1)).first() or c.execute(select(rules.c.id).where(rules.c.material_id==i).limit(1)).first()):
                 raise ValueError('매입기록이나 환산규칙이 있는 원물은 기록단위를 바꿀 수 없습니다.')
             rename(c,i,material_name,base_unit,display_unit,display_factor)

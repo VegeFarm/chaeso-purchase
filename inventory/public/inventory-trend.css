@@ -1,0 +1,31 @@
+#trend .pricePlot circle{cursor:pointer;outline:none}
+#trend .pricePlot circle:is(:focus,:hover){fill:#185e40;stroke-width:3}
+#trend #readout{color:#195a3d;display:block;text-align:center;min-height:22px;font-size:14px}
+#trend #readout:empty{display:none}
+#trend #readout:not(:empty){background:#eff7f2;border-radius:8px;margin-top:6px;padding:7px;font-weight:600}
+#trend .pricePlot circle.picked{fill:#154e37;stroke:#91cfad;stroke-width:4}
+#trend .chartMode{display:flex;gap:3px;padding:4px;border-radius:10px;background:#f0f4f1}
+#trend .chartMode button{background:transparent;color:#627269;border:none;font-size:13px;padding:7px 12px}
+#trend .chartMode [aria-pressed=true]{background:white;box-shadow:0 1px 4px #0e382418;color:#155f3d}
+#trend .plotKey{display:flex;gap:20px;flex-wrap:wrap;color:#596d62;font-size:13px;margin-bottom:6px}
+#trend .plotKey span{white-space:nowrap}
+#trend .pricePlot .vol{fill:#a9d6cc;cursor:pointer}
+#trend .pricePlot .vol:is(:hover,:focus,.picked){fill:#238371;outline:none}
+#trend .pricePlot .guideLine{stroke:#2d765c;stroke-dasharray:3 4;opacity:0;pointer-events:none}
+#trend .pricePlot .guideLine.picked{opacity:.5}
+#trend .pricePlot text{font-size:13px;fill:#5d7168}
+#trend .pricePlot .metricLabel{font-weight:700;fill:#245b47}
+#trend .pricePlot .tick{font-size:12px}
+#trend #readout:empty{display:none}
+#trend{padding:20px;min-width:0}
+#trend .tools{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:14px}
+#trend h2{font-size:18px;margin:0}
+#trend .chartMode button{border-radius:7px;font-size:14px}
+#trend .scroll{overflow-x:auto}
+#trend .chart{width:100%;display:block}
+#trend .hit{cursor:pointer;outline:none}
+#trend .hit:focus-visible{stroke:#317358;stroke-width:1}
+#trend .plotKey{font-size:14px;gap:8px 20px}
+.flow-workspace .price-periods .btn{border:1px solid #dce5df;border-radius:7px;padding:8px 15px}
+.flow-workspace .price-periods .btn.period-active{border-color:#b3d6c3;background:#e5f3ea;color:#145333}
+@media(max-width:660px){#trend{padding:14px}#trend .plotKey{gap:6px 14px}.flow-workspace .price-periods .btn{padding:7px 10px}}

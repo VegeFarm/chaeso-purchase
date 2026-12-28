@@ -1,0 +1,344 @@
+'use strict';
+process.env.LOCAL_TEST='1';delete process.env.DATABASE_URL;delete process.env.TEST_DB;
+delete process.env.INVENTORY_PASSWORD;process.env.STOCK_API_TOKEN='only-for-test-'.repeat(4);
+const {test}=require('node:test'),assert=require('node:assert/strict'),{randomUUID}=require('node:crypto');
+const {db,init}=require('./db'),{handle,flushSheet}=require('./service'),seed=require('./seed.json'),create=require('./public/app');
+const state=()=>handle('state');
+async function cmd(kind,fields={}){
+ const d=await state();return {date:d.date,version:d.version,requestId:randomUUID(),...fields}
+}
+async function post(kind,fields){return handle(kind,await cmd(kind,fields))}
+const reg=(w,add,qty)=>({w,add,source:require('node:crypto').randomBytes(32).toString('hex'),lines:[{name:'고수',unit:'kg',qty}]});
+const first=async()=> (await handle('stock')).rows[0];
+function screen(d,view){
+  const html={querySelector(){return null}},el={addEventListener(){},classList:{toggle(){},remove(){}},setAttribute(){},querySelector(){return null}};
+  const document={...el,querySelector(){return el},querySelectorAll(){return []},getElementById(id){return id==='app'?html:(id==='stock-search'?null:el)}};
+  const fs=require('node:fs'),vm=require('node:vm');
+  const ctx={module:{},window:el,document,sessionStorage:{getItem(){}},location:{hash:'#'+view}};
+  vm.runInNewContext(fs.readFileSync(__dirname+'/public/inventory-trend.js','utf8')+';'+fs.readFileSync(__dirname+'/public/app.js','utf8'),ctx);
+  ctx.module.exports(d);
+  return html.innerHTML
+ }
+test('실사 → 전표 → 수정·취소 → 차수 → 이월',async t=>{
+ db.exec(`CREATE TABLE purchase_materials(id INTEGER PRIMARY KEY,name TEXT,unit TEXT,display_unit TEXT,display_factor REAL);
+ CREATE TABLE purchase_slips(id INTEGER PRIMARY KEY,number TEXT,day TEXT,cancelled INTEGER,legacy INTEGER);
+ CREATE TABLE purchase_lines(id INTEGER PRIMARY KEY,slip_id INTEGER,status TEXT,quantity REAL,unit TEXT,original TEXT,amount REAL);
+ CREATE TABLE purchase_records(id INTEGER PRIMARY KEY,day TEXT,material_id INTEGER,line_id INTEGER,quantity REAL,amount REAL);
+ INSERT INTO purchase_slips VALUES(1,'A','2026-12-29',0,0);
+ INSERT INTO purchase_lines VALUES(1,1,'입력완료',8,'kg','고수',56000);
+ INSERT INTO purchase_records VALUES(1,'2026-12-29',1,1,80,56000),(2,'2026-12-27',1,NULL,10,8000)`);
+
+ await init();
+ await t.test('연결 전 초기 화면',async()=>{assert.match(screen(await state(),'overview'),/12.29 재고|설정 저장/)});
+ const rows=seed.map((s,i)=>{
+  db.prepare('INSERT INTO purchase_materials VALUES(?,?,?,?,?)').run(i+1,s.name,i?'kg':'100g','kg',i?1:10);
+  return {id:i+1,name:s.name,unit:'kg',alias:s.name,box:1,factor:i?1:0.1}
+ });
+ await init();
+ await t.test('실사 원본 및 음수 이월',async()=>{
+  await post('setup',{rows});await post('setup',{rows:(await state()).setup,activate:true});
+  const s=await handle('stock');assert.equal(s.rows.length,29);assert.equal(s.rows.filter(x=>x.opening===0).length,seed.filter(x=>x.balance<=0).length);assert.equal(s.rows[0].opening,30);assert.equal(s.rows[8].opening,1);
+  assert.equal(s.rows[0].incoming,8);assert.equal(s.rows[0].remaining,38);
+  const d=await state(),c=create(d,true);assert.equal(c.netPosition(d.items[0]).value,296000);
+ });
+ await t.test('화면 생성 및 잔량 초기값',async()=>{
+  const d=await state();assert.match(screen(d,'overview'),/stock-remaining-1/);assert.match(screen(d,'detail'),/매입단가와 주문량/);assert.match(screen(d,'mapping'),/단위 변경/);
+ });
+ await t.test('같은 원본 재등록 보호',async()=>{
+  const a=reg(0,true,1),b=await post('register',a);
+  await assert.rejects(post('register',a),/같은 파일/);await post('undo',{id:b.batch});
+ });
+ await t.test('5박스 및 원가 복원',async()=>{
+  const draft={1:{remainingRaw:'43'}};
+  await assert.rejects(post('edit',{draft}),/5박스/);
+  const b=await post('edit',{draft,confirmed:true});assert.equal((await first()).remaining,43);
+  await post('undo',{id:b.batch});const d=await state();assert.equal(create(d,true).netPosition(d.items[0]).value,296000)
+ });
+ await t.test('등록 검증·응답 유실·중복 취소',async()=>{
+  await assert.rejects(post('register',{...reg(0,true,1),lines:[{name:'고수',unit:'단',qty:'3'}]}),/불일치/);
+  const a=await cmd('register',reg(0,true,4));
+  const b=await handle('register',a);assert((await handle('register',a)).duplicate);assert.equal((await first()).remaining,34);
+  await post('register',reg(1,false,3));await post('undo',{id:b.batch});
+  assert.deepEqual((await first()).waves,[0,3,0]);await assert.rejects(post('undo',{id:b.batch}),/후속/);
+ });
+ await t.test('전체 대체 후 누락 품목 복구',async()=>{
+  await post('edit',{draft:{2:{wave0:'4'}}});const b=await post('register',reg(0,false,2));
+  assert.equal((await handle('stock')).rows[1].waves[0],0);
+  await post('undo',{id:b.batch});assert.equal((await handle('stock')).rows[1].waves[0],4);
+ });
+ await t.test('동시 등록 충돌·후속 수정 보호',async()=>{
+  const a=await cmd('register',reg(2,true,1));const rs=await Promise.allSettled([handle('register',a),handle('register',{...a,requestId:randomUUID()})]);
+  assert.equal(rs.filter(r=>r.status==='fulfilled').length,1);const id=rs[0].value.batch;
+  await post('edit',{draft:{1:{wave2:'2'}}});await assert.rejects(post('undo',{id}),/후속/);
+ });
+ await t.test('시트 실패 후 최종값 재전송',async()=>{
+  await flushSheet(async()=>({ok:false}));assert.equal((await state()).sheet[0].attempts,1);
+  for(let i=0;i<3;i++)await flushSheet(async j=>{assert.equal(j.items.length,29);return {ok:true,updated:29}});
+  assert.equal((await state()).sheet.length,0);
+ });
+ await t.test('미처리 차단·이월·과거 수정 감지',async()=>{
+  db.exec("INSERT INTO purchase_lines VALUES(3,1,'확인 필요',1,'kg','미등록',1)");
+  await assert.rejects(post('close'),/전표/);db.exec("UPDATE purchase_lines SET status='미사용제외' WHERE id=3");
+  const a=await cmd('close');await handle('close',a);assert((await handle('close',a)).duplicate);
+  assert.equal((await first()).opening,33);assert.equal((await handle('stock')).rows[1].opening,0);
+  assert.equal((await handle('archive',{date:a.date})).rows.find(x=>x.id===2).remaining,-4);assert.deepEqual((await state()).drift,[]);
+  db.exec('UPDATE purchase_records SET amount=55000 WHERE id=1');assert.deepEqual((await state()).drift,[a.date])
+ });
+ await t.test('로그인 없는 재고 화면과 stock API 인증 분리',async()=>{
+  const server=require('node:http').createServer(require('./server')).listen(0,'127.0.0.1');await require('node:events').once(server,'listening');
+  try{const url='http://127.0.0.1:'+server.address().port;
+   const root=await fetch(url+'/');
+   assert.equal(root.status,200);assert.equal(root.headers.get('www-authenticate'),null);
+   assert.equal((await fetch(url+'/app.js')).status,200);
+   assert.equal((await fetch(url+'/api/state')).status,200);
+   assert.equal((await fetch(url+'/api/stock')).status,403);
+   const body=JSON.stringify(await cmd('register',reg(0,true,1)));
+   const postHeaders={'x-farm':'1','Content-Type':'application/json'};
+   const send=(kind,headers)=>fetch(url+'/api/'+kind,{method:'POST',headers,body});
+   assert.equal((await send('register',postHeaders)).status,403);
+   assert.equal((await fetch(url+'/api/stock',{headers:{Authorization:'Bearer invalid'}})).status,401);
+   assert.equal((await fetch(url+'/api/state',{headers:{Authorization:'Bearer invalid'}})).status,401);
+   const headers={Authorization:'Bearer '+process.env.STOCK_API_TOKEN};
+   assert.equal((await fetch(url+'/api/state',{headers})).status,403);
+   assert.equal((await fetch(url+'/api/stock',{headers})).status,200);
+   assert.equal((await send('register',{...postHeaders,...headers})).status,200);
+   const editBody=JSON.stringify(await cmd('edit',{draft:{1:{wave0:'2'}}}));
+   assert.equal((await fetch(url+'/api/edit',{method:'POST',headers:postHeaders,body:editBody})).status,200);
+   assert.equal((await first()).waves[0],2);
+   assert.equal((await fetch(url+'/api/edit',{method:'POST',headers:{'Content-Type':'application/json'},body:editBody})).status,403);
+   const token=process.env.STOCK_API_TOKEN;
+   delete process.env.STOCK_API_TOKEN;
+   try{assert.equal((await fetch(url+'/api/stock',{headers:{Authorization:'Bearer undefined'}})).status,401)}
+   finally{process.env.STOCK_API_TOKEN=token}
+  }finally{server.close()}
+ });
+});
+
+test('보류 품목 및 신규 품목을 운영 중 추가',async t=>{
+ db.exec(`DELETE FROM cf_inventory_head; DELETE FROM cf_inventory_days; DELETE FROM cf_inventory_events; DELETE FROM cf_inventory_outbox;
+ DELETE FROM purchase_records; DELETE FROM purchase_lines; DELETE FROM purchase_slips;
+ INSERT INTO purchase_slips VALUES(10,'B','2026-12-29',0,0),(11,'C','2026-12-30',0,0);
+ INSERT INTO purchase_lines VALUES(10,10,'입력완료',5,'kg','바질',50000),(11,11,'입력완료',3,'kg','바질',36000);
+ INSERT INTO purchase_records VALUES(10,'2026-12-29',9,10,5,50000),(11,'2026-12-30',9,11,3,36000);
+ INSERT INTO purchase_materials VALUES(30,'신규 채소','kg','kg',1),(31,'다른 원물','kg','kg',1);`);
+ const config=seed.map((s,i)=>i===0?{name:s.name,id:1,unit:'kg',alias:s.name,box:1,factor:.1}:{name:s.name});
+ const basil={name:'바질',id:9,unit:'kg',alias:'바질',box:1,factor:1,opening:4};
+ const newItem={name:'신규 채소',id:30,unit:'kg',alias:'신규 채소',box:2,factor:1,opening:2};
+ const snapshot=()=>handle('stock');
+ await t.test('양수 실사 미연결 보류 및 시작',async()=>{
+  await assert.rejects(post('setup',{item:basil}),/시작 후/);
+  await post('setup',{rows:config});
+  const d=await state();assert.equal(d.setup[8].skip,true);assert.match(screen(d,'mapping'),/미연결 · 보류/);
+  await post('setup',{rows:d.setup,activate:true});
+  assert.equal((await snapshot()).rows.length,1);
+  const html=screen(await state(),'mapping');assert.match(html,/품목 추가/);assert.match(html,/data-add-pending="바질"/);
+  assert.equal((await first()).opening,30);
+  await post('close',{reviewed:true});
+  assert.deepEqual((await state()).drift,[]);
+ });
+ await t.test('추가 시 현재 입고와 이전 매입 원가 분리, 이전 일자 유지',async()=>{
+  const previous=await handle('archive',{date:'2026-12-29'});
+  await post('register',reg(0,true,3));
+  const before=await state();
+  assert.equal((await first()).remaining,27);
+  await assert.rejects(post('setup',{item:{...basil,opening:''}}),/수량/);
+  const request=await cmd('setup',{item:basil});
+  await handle('setup',request);assert.equal((await handle('setup',request)).duplicate,true);
+  const after=await state(),c=create(after,true),p=after.items.find(x=>x.id===9);
+  assert.equal(c.opening(p),4);assert.equal(c.incoming(p),3);assert.equal(c.remaining(p),7);
+  assert.equal(c.netPosition(p).value,76000);
+  assert.equal(after.setup[8].addedOn,'2026-12-30');assert.doesNotMatch(screen(after,'mapping'),/data-add-pending="바질"/);
+  assert.equal(after.openings[9][0].stockDate,'2026-12-29');
+  assert.deepEqual(after.openings[1],before.openings[1]);
+  assert.deepEqual(after.orders,before.orders);assert.deepEqual(after.journal,before.journal);
+  assert.deepEqual(after.sheet,before.sheet);assert.deepEqual(after.drift,[]);
+  assert.deepEqual(await handle('archive',{date:'2026-12-29'}),previous);
+  assert.equal(previous.rows.length,1);
+  await assert.rejects(post('setup',{item:basil}),/이미/);
+  await assert.rejects(post('setup',{item:{...newItem,id:9}}),/이미/);
+  await assert.rejects(post('setup',{item:{...newItem,alias:'바질'}}),/중복/);
+  await assert.rejects(post('setup',{rows:config}),/시작 설정/);
+ });
+ await t.test('신규 품목 기초재고·원가 미확인 및 stock 등록, 되돌리기',async()=>{
+  await post('setup',{item:newItem});
+  const d=await state(),p=d.items.find(p=>p.id===30),c=create(d,true);
+  assert.equal(c.opening(p),2);assert.equal(c.netPosition(p).unknownQty,2);
+  const previousOrder=(await first()).waves;
+  const b=await post('register',{...reg(1,true,1),lines:[{name:'신규 채소',unit:'kg',qty:1}]});
+  assert.equal((await snapshot()).rows.find(r=>r.name==='신규 채소').remaining,1);
+  await post('undo',{id:b.batch});
+  assert.equal((await snapshot()).rows.find(r=>r.name==='신규 채소').remaining,2);
+  assert.deepEqual((await first()).waves,previousOrder);
+  while((await state()).sheet.length)await flushSheet(async job=>({ok:true,updated:job.items.length}));
+  await post('close',{reviewed:true});
+  assert.equal((await snapshot()).rows.find(r=>r.name==='바질').opening,7);
+  assert.equal((await snapshot()).rows.find(r=>r.name==='신규 채소').opening,2);
+  assert.equal((await snapshot()).rows.find(r=>r.name==='고수').opening,27);
+  assert.deepEqual((await state()).drift,[]);
+  db.exec("UPDATE purchase_records SET amount=51000 WHERE id=10"); // before basil was managed
+  assert.deepEqual((await state()).drift,[]);
+  db.exec("UPDATE purchase_records SET amount=37000 WHERE id=11"); // managed day
+  assert.deepEqual((await state()).drift,['2026-12-30']);
+ });
+});
+
+test('매입 원물 자동 설정, 정확한 나눗셈 및 운영 변경 감지',async t=>{
+ db.exec(`DELETE FROM cf_inventory_head; DELETE FROM cf_inventory_days; DELETE FROM cf_inventory_events; DELETE FROM cf_inventory_outbox;
+ DELETE FROM purchase_records; DELETE FROM purchase_lines; DELETE FROM purchase_slips;
+ UPDATE purchase_materials SET unit='100g',display_unit='kg',display_factor=10 WHERE id=1;
+ UPDATE purchase_materials SET unit='통',display_unit='BOX',display_factor=12 WHERE id=2;
+ UPDATE purchase_materials SET unit='BOX',display_unit='kg',display_factor=.25 WHERE id=3;
+ UPDATE purchase_materials SET unit='kg',display_unit=NULL,display_factor=NULL WHERE id=4;
+ UPDATE purchase_materials SET unit='',display_unit=NULL,display_factor=NULL WHERE id=5;
+ INSERT INTO purchase_slips VALUES(20,'AUTO','2026-12-29',0,0);
+ INSERT INTO purchase_lines VALUES(20,20,'입력완료',1,'BOX','공심채',12000);
+ INSERT INTO purchase_records VALUES(20,'2026-12-29',2,20,12,12000),(21,'2026-12-28',2,NULL,12,12000);`);
+ await t.test('기록단위·표시단위·BOX 환산 추천',async()=>{
+  const d=await state(),m=id=>d.materials.find(r=>r.id===id);
+  assert.deepEqual(m(1).suggestion,{unit:'kg',factor:.1,divisor:10,box:null});
+  assert.deepEqual(m(2).suggestion,{unit:'BOX',factor:.08333333,divisor:12,box:1});
+  assert.deepEqual(m(3).suggestion,{unit:'kg',factor:4,divisor:.25,box:4});
+  assert.deepEqual(m(4).suggestion,{unit:'kg',factor:1,divisor:1,box:null});
+  assert.equal(m(5).suggestion,null);
+  assert.match(screen(d,'mapping'),/같은 이름·단위 찾기/);
+ });
+ await t.test('화면 자동 입력 이벤트와 수동 수정 유지',async()=>{
+  const d=await state(),events={};
+  const field=v=>{let value=String(v||'');return {get value(){return value},set value(x){value=String(x)},placeholder:''}};
+  const rows=d.seed.map(s=>{
+   const fields={id:field(''),unit:field(''),quantityPerStock:field(''),box:field(''),alias:field(s.name)},status={textContent:''};
+   return {dataset:{},classList:{add(){}},querySelector(sel){
+    if(sel==='select')return fields.id;
+    if(sel==='[data-config-status]')return status;
+    const name=sel.match(/name="?([a-zA-Z]+)"?/)?.[1];return fields[name];
+   }}
+  });
+  const html={querySelector(){return null}},el={addEventListener(){},classList:{toggle(){},remove(){}},setAttribute(){},querySelector(){return null}};
+  const document={...el,addEventListener(k,fn){(events[k]??=[]).push(fn)},querySelector(){return el},querySelectorAll(sel){return sel==='[data-config]'?rows:[]},getElementById(id){return id==='app'?html:(id==='stock-search'?null:el)}};
+  const fs=require('node:fs'),vm=require('node:vm');
+  const ctx={module:{},window:el,document,sessionStorage:{getItem(){}},location:{hash:'#mapping'}};
+  vm.runInNewContext(fs.readFileSync(__dirname+'/public/inventory-trend.js','utf8')+';'+fs.readFileSync(__dirname+'/public/app.js','utf8'),ctx);
+  ctx.module.exports(d);
+  const suggestButton={dataset:{action:'suggest'},hasAttribute(){return false}};
+  const click=()=>events.click[0]({target:{closest(){return suggestButton}}});
+  const fieldAt=(i,n)=>rows[i].querySelector('[name="'+n+'"]');
+  click();
+  assert.equal(fieldAt(0,'unit').value,'kg');assert.equal(fieldAt(0,'quantityPerStock').value,'10');
+  assert.equal(fieldAt(0,'box').value,'');
+  assert.equal(fieldAt(1,'unit').value,'BOX');assert.equal(fieldAt(1,'quantityPerStock').value,'12');assert.equal(fieldAt(1,'box').value,'1');
+  assert.equal(fieldAt(4,'id').value,''); // unit not configured
+  fieldAt(0,'box').value='4';click();assert.equal(fieldAt(0,'box').value,'4');
+  fieldAt(1,'unit').value='통';
+  events.change[0]({target:{name:'unit',closest(){return rows[1]}}});
+  assert.equal(fieldAt(1,'quantityPerStock').value,'1');assert.equal(fieldAt(1,'box').value,'12');
+ });
+ await t.test('자동 제안과 수동 선택 저장·실제 입고에 정확한 환산',async()=>{
+  const rows=seed.map((s,i)=>i===0?{name:s.name,id:1,unit:'100g',quantityPerStock:1,box:10}:i===1?{name:s.name,id:2,unit:'BOX',quantityPerStock:12,box:1,auto:true}:{name:s.name});
+  await post('setup',{rows});
+  let d=await state();assert.equal(d.setup[0].unit,'100g');assert.equal(d.setup[0].factor,1);assert.equal(d.setup[1].divisor,12);
+  // Old saved settings can be submitted again without losing metadata.
+  const saved=d.setup;
+  await post('setup',{rows:d.setup});d=await state();assert.deepEqual(d.setup,saved);
+  await post('setup',{rows:d.setup,activate:true});
+  d=await state();const c=create(d,true),p=d.items.find(x=>x.id===2);
+  assert.equal(c.incoming(p),1);assert.equal(c.netPosition(p).value,12000);assert.equal(c.latestPurchaseCost(p).stockPrice,12000);
+  assert.equal(c.agedStockQuantity(p),0);
+ });
+ await t.test('원물관리 표시단위 변경 감지·저장된 환산값 유지',async()=>{
+  db.exec("UPDATE purchase_materials SET display_factor=24 WHERE id=2");
+  const d=await state(),c=create(d,true),p=d.items.find(x=>x.id===2);
+  assert.deepEqual(d.mappingNotices,['공심채']);
+  assert.equal(d.setup[1].divisor,12);assert.equal(c.incoming(p),1);
+  assert.equal(c.netPosition(p).value,12000);
+  assert.match(screen(d,'mapping'),/원물 변경 확인/);
+ });
+ await t.test('기존 1.0.2 환산값 자동 변경 방지',async()=>{
+  const head=JSON.parse(db.prepare('SELECT body FROM cf_inventory_head WHERE id=1').get().body);
+  delete head.setup[1].purchaseBasis;delete head.setup[1].divisor;delete head.setup[1].quantityPerStock;head.setup[1].factor=.08333333;
+  db.prepare('UPDATE cf_inventory_head SET body=? WHERE id=1').run(JSON.stringify(head));
+  const d=await state();
+  assert.equal(d.setup[1].factor,.08333333);assert.equal(d.setup[1].divisor,undefined);
+  const stored=JSON.parse(db.prepare('SELECT body FROM cf_inventory_head WHERE id=1').get().body);
+  assert.equal(stored.setup[1].purchaseBasis.quantityPerDisplay,24);
+  db.exec("UPDATE purchase_materials SET display_factor=36 WHERE id=2");
+  assert.deepEqual((await state()).mappingNotices,['공심채']);
+ });
+});
+
+test('1.0.4 입력 방향 변경과 이전 곱셈형 설정 호환',async t=>{
+ db.exec(`DELETE FROM cf_inventory_head; DELETE FROM cf_inventory_days; DELETE FROM cf_inventory_events; DELETE FROM cf_inventory_outbox;
+ DELETE FROM purchase_records; DELETE FROM purchase_lines; DELETE FROM purchase_slips;
+ UPDATE purchase_materials SET unit='단',display_unit='BOX',display_factor=10 WHERE id=1;
+ UPDATE purchase_materials SET unit='통',display_unit='BOX',display_factor=12 WHERE id=2;
+ UPDATE purchase_materials SET unit='kg',display_unit=NULL,display_factor=NULL WHERE id=3;
+ INSERT INTO purchase_slips VALUES(40,'CHECK','2026-12-29',0,0);
+ INSERT INTO purchase_lines VALUES(40,40,'입력완료',80,'단','고수',80000),(41,40,'입력완료',12,'통','공심채',12000),(42,40,'입력완료',3,'kg','그린빈',9000);
+ INSERT INTO purchase_records VALUES(40,'2026-12-29',1,40,80,80000),(41,'2026-12-29',2,41,12,12000),(42,'2026-12-29',3,42,3,9000),(43,'2026-12-28',3,NULL,3,9000);`);
+ await t.test('기존 저장값을 화면에서 역수로 변경하되 재저장 시 보존',async()=>{
+  const rows=seed.map((s,i)=>i===0?{name:s.name,id:1,unit:'단',factor:1,box:10}:i===1?{name:s.name,id:2,unit:'BOX',factor:.08333333,box:1}:{name:s.name});
+  await post('setup',{rows});
+  // Simulate pre-1.0.3 multiplier-only setup (no exact divisor).
+  const old=JSON.parse(db.prepare('SELECT body FROM cf_inventory_head WHERE id=1').get().body);
+  delete old.setup[1].divisor;
+  db.prepare('UPDATE cf_inventory_head SET body=? WHERE id=1').run(JSON.stringify(old));
+  const prior=await state(),c=create(prior,true);
+  const p=prior.items.find(x=>x.id===2);
+  const incoming=c.incoming(p),value=c.netPosition(p).value;
+  assert.equal(incoming,.99999996);
+  const html=screen(prior,'mapping');
+  assert.match(html,/재고단위당 수량/);assert.match(html,/name="quantityPerStock"[^>]+value="12\.00000048"/);
+  const uiRows=prior.setup.map(x=>x.id?{...x,quantityPerStock:Number((1/x.factor).toFixed(8)),auto:false}:x);
+  await post('setup',{rows:uiRows});
+  const after=await state();assert.deepEqual(after.setup,prior.setup);
+  assert.equal(create(after,true).incoming(after.items.find(x=>x.id===2)),incoming);
+  assert.equal(create(after,true).netPosition(after.items.find(x=>x.id===2)).value,value);
+ });
+ await t.test('직접 입력한 재고단위당 수량 3으로 정확히 계산',async()=>{
+  const d=await state(),rows=d.setup.map((x,i)=>i===2?{name:x.name,id:3,unit:'팩',quantityPerStock:3,box:2}:x);
+  await post('setup',{rows});
+  const saved=await state();assert.equal(saved.setup[2].divisor,3);
+  assert.equal(saved.setup[2].factor,1/3);
+  assert.equal(saved.setup[2].quantityPerStock,3);
+  await post('setup',{rows:saved.setup,activate:true});
+  const cur=await state(),c=create(cur,true),p=cur.items.find(x=>x.id===3);
+  assert.equal(c.incoming(p),1);assert.equal(c.latestPurchaseCost(p).stockPrice,9000);
+  assert.equal((await first()).remaining,110); // 30단 + 80단
+ });
+ await t.test('운영 중 신규 품목 나눗셈 설정 및 단위 검증',async()=>{
+  await assert.rejects(post('setup',{item:{name:'당귀잎',id:4,unit:'kg',quantityPerStock:0,box:1,opening:0}}),/재고단위당 수량/);
+  await assert.rejects(post('setup',{item:{name:'당귀잎',id:4,unit:'kg',quantityPerStock:2,box:1,opening:0}}),/동일 단위/);
+  await post('setup',{item:{name:'당귀잎',id:4,unit:'kg',quantityPerStock:1,box:1,opening:2}});
+  assert.equal((await snapshotFallback()).rows.find(x=>x.name==='당귀잎').remaining,2);
+  // Existing quantities, and multiplier-only legacy precision remain unchanged.
+  assert.equal((await first()).remaining,110);
+  const d=await state();assert.equal(d.setup[1].factor,.08333333);assert.equal(d.setup[1].divisor,undefined);
+ });
+});
+function snapshotFallback(){return handle('stock')}
+
+test('통합 원물관리 설정·시작·추가 및 기존 재고 보존', async t=>{
+ db.exec(`DELETE FROM cf_inventory_head; DELETE FROM cf_inventory_days; DELETE FROM cf_inventory_events; DELETE FROM cf_inventory_outbox;
+ UPDATE purchase_materials SET unit='단',display_unit='BOX',display_factor=10 WHERE id=1;
+ UPDATE purchase_materials SET unit='kg',display_unit=NULL,display_factor=NULL WHERE id=2;
+ INSERT INTO purchase_materials VALUES(1001,'신규품목','kg',NULL,NULL);`);
+ await t.test('같은 이름 자동 연결 및 실제 시트 단위로 수정',async()=>{
+  await post('masterSuggest',{});let m=await handle('masterState');
+  assert.equal(m.setup.find(x=>x.name==='고수').quantityPerStockUI,1);assert.equal(m.setup.find(x=>x.name==='고수').box,10);
+  await post('masterSave',{item:{id:1,name:'고수',unit:'단',alias:'고수',quantityPerStock:1,box:10}});
+  m=await handle('masterState');assert.equal(m.setup.find(x=>x.name==='고수').quantityPerStockUI,1);
+  assert.equal(m.setup.find(x=>x.name==='고수').box,10);
+  await post('masterSave',{item:{id:1001,name:'신규품목',unit:'kg',box:2,quantityPerStock:1,opening:4}});
+  assert.equal((await handle('masterState')).setup.find(x=>x.id===1001).initialQty,4);
+  await post('masterSave',{disable:true,item:{id:1001}});
+  assert.ok(!(await handle('masterState')).setup.some(x=>x.id===1001));
+  await post('masterSave',{item:{id:1001,name:'신규품목',unit:'kg',box:2,quantityPerStock:1,opening:4}});
+ });
+ await t.test('기존 실사 잔량 및 신규 기초재고를 시작하고 기존 단위·수량 보존',async()=>{
+  await post('masterActivate',{});
+  const s=await handle('stock');assert.equal(s.rows.find(x=>x.name==='고수').opening,30);assert.equal(s.rows.find(x=>x.name==='신규품목').opening,4);
+  await assert.rejects(post('masterSave',{disable:true,item:{id:1}}),/이력 보호/);
+  await post('masterSave',{item:{id:2,name:'공심채',unit:'kg',box:1,quantityPerStock:1,opening:2}});
+  const after=await handle('stock');assert.deepEqual(after.rows.find(x=>x.name==='고수'),s.rows.find(x=>x.name==='고수'));
+  assert.equal(after.rows.find(x=>x.name==='공심채').opening,2);
+ });
+});

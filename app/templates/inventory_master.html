@@ -1,0 +1,52 @@
+<section id="inventory-management" class="inventory-manage">
+ {% if inventory_error is defined %}
+ <h2>재고 설정</h2><p class="warntext">{{inventory_error}}</p><p class="muted">매입기록과 원물관리 기능은 그대로 사용할 수 있습니다.</p>
+ {% elif inventory is defined %}
+ <div class="vhead"><div><h2>재고 설정</h2><p class="muted">작업일 {{inventory.date}} · 연결 {{inventory_links|length}}품목 · 보류 {{inventory_pending|length}}품목</p></div><a class="btn alt" href="/materials#inventory-management">새로고침</a></div>
+ {% if inventory_focus is defined and inventory_focus %}
+ {% set raw=inventory_focus %}
+ {% set il=inventory_link %}
+ {% set suggestion=raw.suggestion %}
+ {% if inventory.active and il %}
+ <p class="note">운영 중인 품목의 단위·사용 여부는 기존 이력 보호를 위해 변경할 수 없습니다.</p>
+ {% else %}
+ <h3>{{raw.name}} · 재고 설정</h3>
+ <p class="muted">매입 기록단위: {{raw.unit or '미설정'}} · 매입 표시단위: {{raw.display_unit or raw.unit or '미설정'}}{% if raw.display_unit %} · 표시단위당 수량 {{raw.display_factor|num}}{% endif %}</p>
+ <form method="post" action="/materials/inventory" id="inventory-master-form"
+       data-record="{{raw.unit or ''}}" data-display="{{raw.purchaseBasis.display}}" data-ratio="{{raw.purchaseBasis.quantityPerDisplay or ''}}" data-active="{{'1' if inventory.active else '0'}}" data-material-name="{{raw.name}}">
+  {{token()}}<input type="hidden" name="version" value="{{inventory.version}}"><input type="hidden" name="work_date" value="{{inventory.date}}"><input type="hidden" name="material_id" value="{{raw.id}}">
+  <div class="inventory-fields">
+   <div><label>기존 시트 품목</label><select name="seed_name"><option value="">신규 품목 · {{raw.name}}</option>
+   {% if il %}<option value="{{il.name}}" selected>{{il.name}}{% if il.name in inventory_seeds %} · 12.28 잔량 {{inventory_seeds[il.name].balance|num}}{% endif %}</option>{% endif %}
+   {% for x in inventory_pending %}{% set seed=inventory_seeds.get(x.name) %}<option value="{{x.name}}" {% if inventory_default_name==x.name and not il %}selected{% endif %}>{{x.name}}{% if seed %} · 12.28 잔량 {{seed.balance|num}}{% endif %}</option>{% endfor %}</select></div>
+   <div><label>stock 연결명</label><input name="stock_name" value="{{il.alias if il else inventory_default_name or raw.name}}" required></div>
+   <div><label>재고 단위</label><input name="stock_unit" list="units" value="{{il.unit if il else suggestion.unit if suggestion else raw.unit or ''}}" required></div>
+   <div><label>재고단위당 수량</label><input name="quantity_per_stock" type="number" step="any" min="0.00000001" value="{{il.quantityPerStockUI if il else suggestion.divisor if suggestion else ''}}" required></div>
+   <div><label>박스당 수량</label><input name="box" type="number" step="any" min="0.00000001" value="{{il.box if il else suggestion.box if suggestion and suggestion.box is not none else ''}}" placeholder="실제 박스 규격" required></div>
+   <div id="inventory-opening-field"><label>기초재고</label><input name="opening" type="number" step="any" min="0" value="{{il.initialQty if il and il.initialQty is defined else ''}}" placeholder="없으면 0"></div>
+  </div>
+  <p class="muted" id="inventory-opening-help">{% if inventory.active %}작업일 입고·주문 반영 전 기초재고를 입력합니다.{% else %}기존 시트 품목을 연결하면 12.28 실사 수량을 그대로 사용합니다. 신규 품목의 기초재고는 직접 입력하세요.{% endif %}</p>
+  <p class="muted">재고 수량 = 매입 기록수량 ÷ 재고단위당 수량. 시트와 stock의 실제 단위가 일치해야 합니다.</p>
+  {% if not raw.unit %}<p class="warntext">기록단위가 미설정입니다. 원물 수정에서 기록단위를 먼저 등록하세요.</p>{% endif %}
+  <div class="inventory-setup-actions"><button name="action" value="save" {% if not raw.unit %}disabled{% endif %}>재고 설정 저장 · 사용</button><a class="btn alt" href="/materials#inventory-management">닫기</a>{% if il and not inventory.active %}<button class="alt" name="action" value="disable" formnovalidate>미사용으로 변경</button>{% endif %}</div>
+ </form>
+ {% endif %}
+ {% endif %}
+ {% if not inventory.active %}
+ <p class="note">재고 시작 전입니다. 연결된 기존 시트 품목은 12.28 실사 수량으로 12.29부터 시작합니다. 음수는 0으로 이월합니다. 미연결 품목은 재고와 주문 집계에서 보류됩니다.</p>
+ <form class="inventory-setup-actions" method="post" action="/materials/inventory/start">{{token()}}<input type="hidden" name="version" value="{{inventory.version}}"><input type="hidden" name="work_date" value="{{inventory.date}}">
+  <label><input type="checkbox" name="confirm" value="yes" required> 실제 시트·stock 단위와 기초재고를 확인했습니다.</label>
+  <button class="alt" name="operation" value="masterSuggest">같은 이름·단위 찾기</button><button name="operation" value="masterActivate" {% if not inventory_links %}disabled{% endif %}>12.29 재고 시작</button>
+ </form>
+ <p class="muted">같은 이름의 원물 중 박스당 수량까지 확인되는 품목만 일괄 연결합니다. 나머지는 아래 원물 목록에서 재고 설정을 눌러 입력하세요. 저장된 설정은 덮어쓰지 않습니다.</p>
+ {% endif %}
+ {% if inventory_pending %}
+ <details><summary>미연결 시트 품목 {{inventory_pending|length}}개</summary>
+ <div class="scroll"><table><thead><tr><th>품목</th><th>12.28 잔량</th><th>연결</th></tr></thead><tbody>
+ {% for x in inventory_pending %}{% set seed=inventory_seeds.get(x.name) %}<tr><td>{{x.name}}</td><td>{{seed.balance|num if seed else '—'}}</td><td>{% for m in inventory.materials if m.name==x.name and m.id not in inventory_links %}<a href="?inventory_edit={{m.id}}&amp;seed_name={{x.name|urlencode}}#inventory-management">원물 연결</a>{% else %}<span class="muted">원물 등록 후 또는 다른 원물의 재고 설정에서 선택</span>{% endfor %}</td></tr>{% endfor %}
+ </tbody></table></div></details>
+ {% endif %}
+ {% if inventory.mappingNotices %}<p class="warntext">매입 원물 설정 변경: {{inventory.mappingNotices|join(', ')}}. 기존 재고 환산값은 유지됩니다.</p>{% endif %}
+ {% if inventory.blockers %}<p class="warntext">{{inventory.blockers|join(' / ')}}</p>{% endif %}
+ {% endif %}
+</section>
