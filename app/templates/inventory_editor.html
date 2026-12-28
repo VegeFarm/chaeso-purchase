@@ -3,7 +3,20 @@
  {% set il=inventory_link %}
  {% set suggestion=raw.suggestion %}
  {% if inventory.active and il %}
- <p class="note">재고 사용 중 · {{il.unit}} · {% if il.box %}1박스 = {{il.box|num}} {{il.unit}}{% else %}박스 규격 미등록{% endif %} · stock {{il.alias}}<br>운영 중인 품목의 단위·사용 여부는 기존 이력 보호를 위해 변경할 수 없습니다.</p>
+ <form method="post" action="/materials/inventory">
+ {{token()}}<input type="hidden" name="version" value="{{inventory.version}}"><input type="hidden" name="work_date" value="{{inventory.date}}"><input type="hidden" name="material_id" value="{{raw.id}}">
+ <h3>재고관리 · {{'미사용' if il.disabled else '사용 중'}}</h3>
+ <div class="inventory-fields">
+ <label>stock 연결명<input required name="stock_name" value="{{il.alias}}"></label>
+ <label>재고 단위<input required name="stock_unit" value="{{il.unit}}"></label>
+ <label>재고 1단위당 기록수량 ({{raw.unit}})<input required type="number" min="0.00000001" step="any" name="quantity_per_stock" value="{{il.quantityPerStockUI}}"></label>
+ <label>박스당 수량<input type="number" min="0.00000001" step="any" name="box" value="{{il.box or ''}}"></label>
+ </div>
+ <p class="muted">단위 변경은 당일 거래 전에만 가능합니다. 기초재고는 새 단위로 환산하며 총원가는 유지합니다. stock 앱과 시트 단위도 확인하세요.</p>
+ <button name="action" value="manage">{{'재고관리 다시 사용' if il.disabled else '재고 설정 저장'}}</button>
+ {% if not il.disabled %}<button name="action" value="hide" class="alt" formnovalidate>미사용으로 변경</button><p>기초재고와 당일 거래가 없는 품목만 제외할 수 있습니다.</p>{% endif %}
+ </form>
+
  {% else %}
  <h3>재고관리 · {{'사용' if il else '미사용'}}</h3>
  <p class="muted">원물 정보 변경 시 먼저 원물 저장을 눌러 주세요.</p>

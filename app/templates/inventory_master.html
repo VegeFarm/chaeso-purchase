@@ -2,7 +2,7 @@
  {% if inventory_error is defined %}
  <p class="warntext">{{inventory_error}}</p><p class="muted">매입기록과 원물관리 기능은 그대로 사용할 수 있습니다.</p>
  {% elif inventory is defined %}
- <details class="inventory-summary" {% if not inventory.active or inventory.blockers or inventory.mappingNotices %}open{% endif %}><summary>재고 설정 · 연결 {{inventory_links|length}}품목 · 보류 {{inventory_pending|length}}품목</summary>
+ <details class="inventory-summary" {% if not inventory.active or inventory.blockers or inventory.mappingNotices %}open{% endif %}><summary>재고 설정 · 사용 {{inventory_links.values()|rejectattr("disabled")|list|length}}품목 · 미사용 {{inventory_links.values()|selectattr("disabled")|list|length}}품목 · 보류 {{inventory_pending|length}}품목</summary>
  <div class="vhead"><div><p class="muted">작업일 {{inventory.date}}</p></div><a class="btn alt" href="/materials#inventory-management">새로고침</a></div>
  {% if not inventory.active %}
  <p class="note">재고 시작 전입니다. 연결된 기존 시트 품목은 12.28 실사 수량으로 12.29부터 시작합니다. 음수는 0으로 이월합니다. 미연결 품목은 재고와 주문 집계에서 보류됩니다.</p>
@@ -13,7 +13,7 @@
  <p class="muted">기록단위가 있는 동명 원물을 연결합니다. 박스 규격이 없으면 5박스 경고만 제외합니다. 시작 전 시트와 stock 단위를 대조하세요. 저장된 설정은 덮어쓰지 않습니다.</p>
  {% endif %}
  {% if inventory_links %}<details><summary>연결된 품목과 단위 확인</summary><div class="scroll"><table><thead><tr><th>시트 품목</th><th>재고 단위</th><th>stock 이름</th>{% if not inventory.active %}<th>기초재고</th>{% endif %}</tr></thead><tbody>
- {% for x in inventory_links.values() %}<tr><td><a href="?edit={{x.id}}">{{x.name}}</a></td><td>{{x.unit}}</td><td>{{x.alias}}</td>{% if not inventory.active %}<td>{{([0,inventory_seeds[x.name].balance]|max if x.name in inventory_seeds else x.initialQty)|num}} {{x.unit}}</td>{% endif %}</tr>{% endfor %}
+ {% for x in inventory_links.values() %}<tr><td><a href="?edit={{x.id}}">{{x.name}}</a>{{" · 미사용" if x.disabled else ""}}</td><td>{{x.unit}}</td><td>{{x.alias}}</td>{% if not inventory.active %}<td>{{([0,inventory_seeds[x.name].balance]|max if x.name in inventory_seeds else x.initialQty)|num}} {{x.unit}}</td>{% endif %}</tr>{% endfor %}
  </tbody></table></div></details>{% endif %}
  {% if inventory_pending %}
  <details><summary>미연결 시트 품목 {{inventory_pending|length}}개</summary>

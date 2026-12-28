@@ -135,7 +135,7 @@ async def inventory_forward(req:Request,operation:str,stock=False):
 
 @app.api_route('/inventory/api/{operation}',methods=['GET','POST'],dependencies=[Depends(auth)])
 async def inventory_api(req:Request,operation:str):
-    if operation not in ('state','archive','edit','close','undo','retry','ack'):raise HTTPException(404)
+    if operation not in ('state','archive','edit','reset','reorder','close','undo','retry','ack'):raise HTTPException(404)
     return await inventory_forward(req,operation)
 
 @app.get('/api/stock')
@@ -295,9 +295,9 @@ def inventory_material_save(req:Request,version:str=Form(...),work_date:str=Form
         state=inv.master_state()
         material=next((m for m in state['materials'] if m['id']==material_id),None)
         if not material:raise ValueError('원물이 없습니다.')
-        if action not in ('save','disable'):raise ValueError('지원하지 않는 작업')
+        if action not in ('save','disable','manage','hide'):raise ValueError('지원하지 않는 작업')
         inv.master_write('masterSave',{'version':version,'date':work_date,'requestId':str(uuid4()),
-            'disable':action=='disable','item':{'id':material_id,'name':seed_name or material['name'],
+            'manage':action in ('manage','hide'),'disable':action in ('disable','hide'),'item':{'id':material_id,'name':seed_name or material['name'],
             'alias':stock_name,'unit':stock_unit,'quantityPerStock':quantity_per_stock,'box':box,'opening':opening}})
         return go('/materials#inventory-management')
     except (ValueError,inv.InventoryUnavailable) as e:

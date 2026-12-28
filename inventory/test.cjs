@@ -101,7 +101,7 @@ test('실사 → 전표 → 수정·취소 → 차수 → 이월',async t=>{
   await post('edit',{draft:{1:{wave2:'2'}}});await assert.rejects(post('undo',{id}),/후속/);
  });
  await t.test('시트 실패 후 최종값 재전송',async()=>{
-  await assert.rejects(autoClose('2026-12-30'),/시트/);
+  assert((await state()).sheet.length);
   await flushSheet(async()=>({ok:false}));assert.equal((await state()).sheet[0].attempts,1);
   for(let i=0;i<3;i++)await flushSheet(async j=>{assert.equal(j.items.length,29);return {ok:true,updated:29}});
   assert.equal((await state()).sheet.length,0);
@@ -422,4 +422,59 @@ test('박스 미등록 kg 연결·100g 환산·기초잔량·실사·취소',asy
  assert.equal((await state()).adjustments[0].boxDelta,null);
  await post('undo',{id:a.batch});
  assert.equal((await handle('stock')).rows.find(x=>x.name==='로즈마리').remaining,13.2);
+});
+test('선택 차수 초기화·전체 초기화 및 역순 복구',async()=>{
+ const base=await state();
+ await post('edit',{draft:{2001:{wave0:'1',wave1:'2',wave2:'3',remainingRaw:'5'}}});
+ const before=await handle('stock');
+ const one=await post('reset',{confirmed:true,fields:['wave0']});
+ assert.deepEqual((await handle('stock')).rows.find(x=>x.id===2001||x.name==='로즈마리').waves,[0,2,3]);
+ const all=await post('reset',{confirmed:true,fields:['opening','incoming','wave0','wave1','wave2']});
+ for(const r of (await handle('stock')).rows)assert.deepEqual([r.opening,r.incoming,r.ordered,r.remaining],[0,0,0,0]);
+ assert.deepEqual((await state()).purchaseRecords,base.purchaseRecords);
+ await post('undo',{id:all.batch});await post('undo',{id:one.batch});
+ assert.deepEqual((await handle('stock')).rows,before.rows);
+});
+test('순서 저장 및 재고 단위 변경과 재고 금액 보존',async()=>{
+ const d=await state(),ids=d.items.map(p=>p.id).reverse();
+ await post('reorder',{ids});assert.deepEqual((await state()).displayOrder,ids);
+ const before=create(d,true).netPosition(d.items.find(p=>p.id===2002));
+ await post('masterSave',{manage:true,item:{id:2002,alias:'바질테스트',unit:'100g',quantityPerStock:0.1}});
+ const next=await state(),p=next.items.find(p=>p.id===2002);
+ assert.equal(create(next,true).opening(p),10);
+ assert.equal(create(next,true).netPosition(p).value,before.value);
+ await assert.rejects(post('masterSave',{manage:true,disable:true,item:{id:2002}}),/기초재고/);
+ await assert.rejects(post('masterSave',{manage:true,item:{id:2001,unit:'100g',quantityPerStock:1}}),/당일/);
+});
+test('재고 미사용·복원',async()=>{
+ db.exec("INSERT INTO purchase_materials VALUES(2999,'새원물','kg',NULL,NULL)");
+ const item={id:2999,name:'새원물',alias:'새원물',unit:'kg',quantityPerStock:1,opening:0};
+ await post('masterSave',{item});
+ await post('masterSave',{manage:true,disable:true,item});
+ assert(!(await state()).items.some(p=>p.id===2999));
+ await post('masterSave',{manage:true,item});assert((await state()).items.some(p=>p.id===2999));
+});
+test('시트 전송 대기 중 확정, 미전송 내역 보존',async()=>{
+ const d=await state();assert(d.sheet.length);
+ await post('close',{reviewed:true});
+ assert.deepEqual((await state()).sheet,d.sheet);
+});
+test('미전송 내역이 있어도 다음 날 자동 확정 가능',async()=>{
+ const d=await state();assert(d.sheet.length>0);
+ const result=await autoClose(create(d,true).dayAfter(d.date));
+ assert(result.ok);assert.deepEqual((await state()).sheet,d.sheet);
+});
+test('확정과 되돌리기 및 초기화 버튼, 시트 경고 숨김',async()=>{
+ const html=screen(await state(),'overview');
+ assert.match(html,/수량 초기화/);assert.match(html,/되돌리기/);
+ assert.match(html,/수정 저장[\s\S]*data-action="rollover">확정/);
+ assert.doesNotMatch(html,/시트 재시도|상태 갱신|data-action="rollover-history"/);
+});
+test('그래프 주문량 수치 표기와 눈금 범위',()=>{
+ const src=require('node:fs').readFileSync(__dirname+'/public/inventory-trend.js','utf8');
+ const ctx={window:{}};
+ require('node:vm').runInNewContext(src.replace('window.InventoryTrend={render,mount}','window.InventoryTrend={quantityLimit,amount}'),ctx);
+ const {quantityLimit,amount}=ctx.window.InventoryTrend;
+ for(const [v,n] of [[20.28571429,25],[13.678,15],[5,5],[2.125,2.5],[0.356,0.4]])assert.equal(quantityLimit(v),n);
+ assert.equal(amount(20.28571429),'20.29');
 });

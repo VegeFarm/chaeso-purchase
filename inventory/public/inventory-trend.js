@@ -1,7 +1,11 @@
 (function(){
 'use strict';
 const escape=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
-const amount=n=>n.toLocaleString('ko-KR',{maximumFractionDigits:8});
+function quantityLimit(v){
+ const base=10**Math.floor(Math.log10(v)),step=Math.max(.01,base*(v/base<=3?.5:1));
+ return Number((Math.ceil(v/step)*step).toFixed(2));
+}
+const amount=n=>n.toLocaleString('ko-KR',{maximumFractionDigits:2});
 const won=n=>Math.round(n).toLocaleString('ko-KR')+'원';
 const price=r=>r.a/r.q, short=d=>d.slice(5).replace('-','.'), avg=a=>a.reduce((v,r)=>v+r.a,0)/a.reduce((v,r)=>v+r.q,0);
 function priceAxis(values){
@@ -22,7 +26,7 @@ function graph(rows,chartMode,u,du){
  const data=chartMode===1?priced:rows;
 
  const line=chartMode!==2,bars=chartMode!==1,n=data.length;
- const mean=avg(priced),values=priced.map(price),{low,high,intervals}=priceAxis(values.length?values:[0]),max=Math.max(...data.map(r=>r.v))||1;
+ const mean=avg(priced),values=priced.map(price),{low,high,intervals}=priceAxis(values.length?values:[0]),max=quantityLimit(Math.max(...data.map(r=>r.v))||1);
  const start=96,end=928,base=201,barTop=line?256:33,bottom=bars?(line?357:224):base;
  const x=i=>start+(i+.5)*(end-start)/n,y=v=>base-(v-low)/(high-low)*(base-35),height=q=>q/max*(bottom-barTop),w=Math.min(44,540/n);
  const ticks=(a,b,lo,hi,k,format=amount)=>Array.from({length:k+1},(_,i)=>`<path d="M${start} ${a+(b-a)*i/k} H${end}" stroke="#e5ebe8"/><text class="tick" x="83" y="${a+4+(b-a)*i/k}" text-anchor="end">${format(hi-(hi-lo)*i/k)}</text>`).join('');

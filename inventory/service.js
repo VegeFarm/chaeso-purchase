@@ -64,7 +64,7 @@ async function load(q){
   m.masterBoxRecord=values.size===1?[...values][0]:null;
  }
  const dates=(await q('SELECT day,closed,totals FROM cf_inventory_days ORDER BY day DESC')).map(r=>({fromDate:r.day,totals:JSON.parse(r.totals),closedAt:r.closed}));
- const inputs=head.setup.filter(x=>x.id);
+ const inputs=head.setup.filter(x=>x.id&&!x.disabled);
  const ids=inputs.map(x=>x.id);
  const records=await q(`SELECT r.id AS record_id,r.day,r.amount,r.quantity,r.material_id AS raw_material_id,
  m.unit,l.id AS line_id,l.quantity AS source_quantity,l.unit AS source_unit,l.status,
@@ -98,7 +98,7 @@ async function load(q){
  data.autoEnabled=process.env.INVENTORY_AUTO_CLOSE!=='0';
  if(data.autoEnabled&&head.active&&head.date<data.now){
   data.autoNotice=head.date!==dueDay(data.now)?'이틀 이상 지난 작업일입니다. 날짜별로 수동 마감하세요.':
-    blockers.length?'미처리 전표 또는 재고 설정 확인 필요':sheet.length?'구글시트 전송 대기':
+    blockers.length?'미처리 전표 또는 재고 설정 확인 필요':
     data.drift.length?'마감 후 변경된 전표 확인 필요':mappingNotices.length?'원물 환산 확인 후 수동 마감 필요':
     outside.length?'관리 외 품목 확인 후 수동 마감 필요':'마감 조건 확인 중 · 새로고침 후에도 남아 있으면 수동 마감에서 확인하세요.';
  }
@@ -219,6 +219,30 @@ async function masterSave(q,head,d,c,a){
  requireThat(m,'등록된 매입 원물을 선택하세요.');
  masterDraft(head);
  const prior=head.setup.find(y=>y.id===id);
+ if(head.active&&prior&&a.manage===true){
+  const product=d.items.find(p=>p.id===id);
+  const touched=head.journal.some(b=>!b.undone&&b.lines.some(line=>line.id===id));
+  const received=d.purchaseRecords.some(r=>r.day===head.date&&r.raw_material_id===id);
+  if(a.disable===true){
+   requireThat(product&&d.items.length>1,'마지막 재고 품목은 유지하세요.');
+   requireThat(!touched&&!received&&!c.opening(product)&&!c.ordered(product),'이력 보호를 위해 기초재고와 당일 거래가 없는 날에 미사용으로 변경하세요.');
+   prior.disabled=true;return;
+  }
+  const aliases=new Set(head.setup.filter(y=>y.id&&y.id!==id).map(y=>key(y.alias)));
+  const next=mappingRow({...x,name:prior.name},d,new Set(),aliases,prior);
+  if(next.unit!==prior.unit||next.factor!==prior.factor||next.divisor!==prior.divisor){
+   requireThat(!touched&&!received,'단위 변경은 당일 입고·수정·주문 등록 전에 가능합니다.');
+   const ratio=next.factor/prior.factor;
+   for(const lot of head.openings[id]||[]){
+    const qty=Number((lot.qty*ratio).toFixed(8));
+    requireThat(Number.isFinite(qty)&&qty>0,'환산 후 수량을 확인하세요.');
+    if(lot.price!=null)lot.price=lot.price*lot.qty/qty;
+    lot.qty=qty;
+   }
+  }
+  Object.assign(prior,next,{disabled:false,purchaseBasis:m.purchaseBasis});
+  return;
+ }
  if(a.disable===true){
   requireThat(!head.active,'이력 보호를 위해 운영 중인 품목은 사용 해제할 수 없습니다.');
   if(prior){
@@ -283,7 +307,7 @@ function register(head,d,c,a){
  const values=new Map(),ignored=[];
  for(const line of a.lines){
   const orderName=text(line.name);
-  const x=d.setup.find(x=>x.id&&key(x.alias)===key(orderName));
+  const x=d.setup.find(x=>x.id&&!x.disabled&&key(x.alias)===key(orderName));
   if(!x){ignored.push(line.name);continue}
   requireThat(!values.has(x.id)&&c.priceUnitKey(line.unit)===c.priceUnitKey(x.unit),x.name+' 중복 또는 stock 단위 불일치 ('+line.unit+' / '+x.unit+')');
   values.set(x.id,number(line.qty));
@@ -311,8 +335,11 @@ function edit(head,d,c,a){
  const result=c.prepareEdits();
  requireThat(!result.errors.length&&result.changes.length,result.errors[0]?.message||'변경 내역 없음');
  requireThat(!result.changes.some(x=>x.large)||a.confirmed===true,'5박스 이상 확인 필요');
- const b=c.recordManual(result.changes);
- for(const row of result.changes){
+ return saveChanges(head,c,result.changes)
+}
+function saveChanges(head,c,changes){
+ const b=c.recordManual(changes);
+ for(const row of changes){
   for(const event of row.events)head.adjustments.unshift({...event,batchId:b.id,eventId:b.id+'-'+event.id+'-'+event.kind,savedAt:new Date().toISOString(),largeConfirmed:row.large});
   if(row.preview.waveChanged)head.orders[row.id]=row.preview.waves;
  }
@@ -353,21 +380,21 @@ async function handle(kind,a={},role='admin'){
    if(d.dates.length){
     const summaries=await q(local?
      `SELECT day,j.value AS item FROM cf_inventory_days, json_each(body,'$.rows') j`:
-     `SELECT day, json_build_object('id',r->>'id','opening',r->'opening',
+     `SELECT day, json_build_object('id',r->>'id','unit',r->>'unit','opening',r->'opening',
         'incoming',r->'incoming','onhand',r->'onhand','ordered',r->'ordered',
         'remaining',r->'remaining','adjustment',r->'adjustment')::text AS item
         FROM cf_inventory_days CROSS JOIN LATERAL json_array_elements(body::json->'rows') AS entries(r)`);
     const byDay=new Map(d.dates.map(day=>[day.fromDate,day.daily={}]));
     for(const {day,item} of summaries){
-     const {id,opening,incoming,onhand,ordered,remaining,adjustment}=JSON.parse(item);
-     byDay.get(day)[id]={opening,incoming,onhand,ordered,remaining,adjustment};
+     const {id,unit,opening,incoming,onhand,ordered,remaining,adjustment}=JSON.parse(item);
+     byDay.get(day)[id]={unit,opening,incoming,onhand,ordered,remaining,adjustment};
     }
    }
    return d;
   }
   if(kind==='stock')return stock(d,c);
   if(kind==='masterState')return masterState(d);
-  requireThat(['setup','masterSave','masterSuggest','masterActivate','register','undo','close','edit','retry','ack'].includes(kind),'작업 확인 필요');
+  requireThat(['setup','masterSave','masterSuggest','masterActivate','register','reset','reorder','undo','close','edit','retry','ack'].includes(kind),'작업 확인 필요');
   requireThat(typeof a.requestId==='string'&&/^[a-zA-Z0-9_-]{16,96}$/.test(a.requestId),'요청 번호 확인');
   const digest=hash([kind,a]);
   const dup=(await q('SELECT digest FROM cf_inventory_events WHERE key_id=$1',[a.requestId]))[0];
@@ -390,6 +417,20 @@ async function handle(kind,a={},role='admin'){
    requireThat(d.drift.length,'변경 없음');head.accepted=d.past;
   }else{
    requireThat(head.active,'품목 설정 후 시작하세요.');
+   if(kind==='reorder'){
+    const ids=a.ids;
+    requireThat(Array.isArray(ids)&&ids.length===d.items.length&&new Set(ids).size===ids.length&&d.items.every(p=>ids.includes(p.id)),'품목 순서를 확인하세요.');
+    head.displayOrder=ids;
+   }
+   if(kind==='reset'){
+    const labels={opening:'재고',incoming:'입고',wave0:'1차',wave1:'2차',wave2:'3차'};
+    requireThat(Array.isArray(a.fields)&&a.fields.length&&a.fields.every(k=>Object.hasOwn(labels,k))&&a.confirmed===true,'초기화할 열을 확인하세요.');
+    const fields=[...new Set(a.fields)];
+    const changes=c.resetChanges(fields);
+    requireThat(changes.length,'이미 0입니다.');
+    batch=saveChanges(head,c,changes);
+    batch.title='수량 초기화 · '+fields.map(k=>labels[k]).join(', ');
+   }
    if(kind==='register'){
     requireThat(!d.blockers.some(x=>x.includes('기록단위 변경')),'원물 단위 확인 필요');
     batch=register(head,d,c,a);
@@ -410,7 +451,7 @@ async function handle(kind,a={},role='admin'){
    if(kind==='close'){
     requireThat(local||old<=today(),'미래 작업일을 마감할 수 없습니다.');
     requireThat(!d.blockers.length&&!c.unresolved().length&&!d.drift.length,'전표 확인 후 마감하세요.');
-    requireThat(!d.sheet.length,'구글시트 전송 완료 후 마감하세요.');
+
     requireThat(!d.outside.length||a.reviewed,'관리 외 품목을 확인하세요.');
     let rows;try{rows=c.rolloverRows()}catch(e){requireThat(false,e.message)}
     const next=c.dayAfter(old),closed=new Date().toISOString();
