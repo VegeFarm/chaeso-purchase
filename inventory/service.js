@@ -49,7 +49,20 @@ async function load(q){
   }
   await q('UPDATE cf_inventory_head SET body=$1 WHERE id=1',[JSON.stringify(head)]);
  }
- for(const m of materials){m.purchaseBasis=purchaseBasis(m);m.suggestion=suggest(m);}
+ const sizes=new Map();
+ for(const r of await q("SELECT material_id,unit,multiplier FROM purchase_rules WHERE active=TRUE")){
+  if(unitKey(r.unit)!=='BOX'||!(Number(r.multiplier)>0))continue;
+  if(!sizes.has(r.material_id))sizes.set(r.material_id,new Set());
+  sizes.get(r.material_id).add(Number(r.multiplier));
+ }
+ for(const m of materials){
+  m.purchaseBasis=purchaseBasis(m);m.suggestion=suggest(m);
+  const values=sizes.get(m.id)||new Set(),b=m.purchaseBasis;
+  if(unitKey(b.record)==='BOX')values.add(1);
+  else if(unitKey(b.display)==='BOX'&&b.quantityPerDisplay)values.add(b.quantityPerDisplay);
+  m.masterBoxConflict=values.size>1;
+  m.masterBoxRecord=values.size===1?[...values][0]:null;
+ }
  const dates=(await q('SELECT day,closed,totals FROM cf_inventory_days ORDER BY day DESC')).map(r=>({fromDate:r.day,totals:JSON.parse(r.totals),closedAt:r.closed}));
  const inputs=head.setup.filter(x=>x.id);
  const ids=inputs.map(x=>x.id);
@@ -173,8 +186,7 @@ async function addItem(q,head,d,c,a){
  // No order, adjustment, archived inventory, or sheet queue is altered here.
 }
 function masterSuggestion(m){
- // 12.28 고수 실사 30은 사용자가 확인한 단 수량입니다.
- return m.name==='고수'&&unitKey(m.unit)==='단' ? suggest(m,m.unit) : m.suggestion;
+ return m.unit?{unit:m.unit,divisor:1,factor:1,box:m.masterBoxRecord}:null;
 }
 function masterState(d){
  return {date:d.date,active:d.active,version:d.version,seed:d.seed,setup:d.setup.length?d.setup.map(x=>x.id?{...x,quantityPerStockUI:quantityPerStock(x)}:x):d.seed.map(x=>({name:x.name,skip:true})),materials:d.materials.map(m=>({...m,suggestion:masterSuggestion(m)})),mappingNotices:d.mappingNotices,blockers:d.blockers};

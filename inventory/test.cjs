@@ -21,6 +21,7 @@ function screen(d,view){
  }
 test('실사 → 전표 → 수정·취소 → 차수 → 이월',async t=>{
  db.exec(`CREATE TABLE purchase_materials(id INTEGER PRIMARY KEY,name TEXT,unit TEXT,display_unit TEXT,display_factor REAL);
+ CREATE TABLE purchase_rules(material_id INTEGER,unit TEXT,multiplier REAL,active INTEGER);
  CREATE TABLE purchase_slips(id INTEGER PRIMARY KEY,number TEXT,day TEXT,cancelled INTEGER,legacy INTEGER);
  CREATE TABLE purchase_lines(id INTEGER PRIMARY KEY,slip_id INTEGER,status TEXT,quantity REAL,unit TEXT,original TEXT,amount REAL);
  CREATE TABLE purchase_records(id INTEGER PRIMARY KEY,day TEXT,material_id INTEGER,line_id INTEGER,quantity REAL,amount REAL);
@@ -341,4 +342,14 @@ test('통합 원물관리 설정·시작·추가 및 기존 재고 보존', asyn
   const after=await handle('stock');assert.deepEqual(after.rows.find(x=>x.name==='고수'),s.rows.find(x=>x.name==='고수'));
   assert.equal(after.rows.find(x=>x.name==='공심채').opening,2);
  });
+});
+test('BOX 규칙이 일치할 때만 기록단위로 추천하고 저장된 예외 유지',async()=>{
+ const before=(await handle('masterState')).setup;
+ db.exec("UPDATE purchase_materials SET unit='통',display_unit=NULL,display_factor=NULL WHERE id=3; INSERT INTO purchase_rules VALUES(3,'BOX',12,1),(3,'BOX',8,0),(3,'kg',6,1)");
+ const get=async()=> (await handle('masterState')).materials.find(m=>m.id===3);
+ assert.deepEqual((await get()).suggestion,{unit:'통',divisor:1,factor:1,box:12});
+ db.exec("INSERT INTO purchase_rules VALUES(3,'박스',8,1)");
+ assert.equal((await get()).masterBoxConflict,true);
+ assert.equal((await get()).suggestion.box,null);
+ assert.deepEqual((await handle('masterState')).setup,before);
 });

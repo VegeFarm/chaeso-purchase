@@ -268,6 +268,7 @@ def materials_page(req:Request,edit:int=0,inventory_edit:int=0,seed_name:str='')
     with engine.connect() as c:
         ms=get_materials(c)
         locked=set(c.execute(select(records.c.material_id).union(select(rules.c.material_id))).scalars())
+    edit=edit or inventory_edit
     kw={}
     if inv.ENABLED:
         try:
@@ -276,8 +277,8 @@ def materials_page(req:Request,edit:int=0,inventory_edit:int=0,seed_name:str='')
             raw={m['id']:m for m in state['materials']}
             pending=[x for x in state['setup'] if not x.get('id')]
             seeds={x['name']:x for x in state['seed']}
-            selected=links.get(inventory_edit)
-            material=raw.get(inventory_edit)
+            selected=links.get(edit)
+            material=raw.get(edit)
             default_name=selected['name'] if selected else (seed_name if any(x['name']==seed_name for x in pending) else next((x['name'] for x in pending if material and x['name']==material['name']),''))
             kw=dict(inventory=state,inventory_links=links,inventory_raw=raw,inventory_pending=pending,inventory_seeds=seeds,inventory_focus=material,inventory_link=selected,inventory_default_name=default_name)
         except inv.InventoryUnavailable as exc:
@@ -320,7 +321,7 @@ def material_add(req:Request,material_name:str=Form(...),base_unit:str=Form(''),
             serialize(c)
             if lookup(c,material_name):raise ValueError('이미 등록된 원물 또는 과거 이름입니다.')
             i=add_material(c,material_name,base_unit,display_unit,display_factor);log(c,'원물 생성',{'code':code(i),'name':material_name})
-        return go(f'/materials?inventory_edit={i}#inventory-management' if inv.ENABLED else '/materials')
+        return go(f'/materials?edit={i}' if inv.ENABLED else '/materials')
     except Exception as e:return err(req,e)
 @app.post('/materials/{i}',dependencies=[Depends(auth),Depends(csrf)])
 def material_edit(req:Request,i:int,material_name:str=Form(...),base_unit:str=Form(''),display_unit:str=Form(''),display_factor:str=Form('')):
@@ -338,7 +339,7 @@ def material_edit(req:Request,i:int,material_name:str=Form(...),base_unit:str=Fo
             if old and old!=base_unit.strip() and (c.execute(select(records.c.id).where(records.c.material_id==i).limit(1)).first() or c.execute(select(rules.c.id).where(rules.c.material_id==i).limit(1)).first()):
                 raise ValueError('매입기록이나 환산규칙이 있는 원물은 기록단위를 바꿀 수 없습니다.')
             rename(c,i,material_name,base_unit,display_unit,display_factor)
-        return go('/materials')
+        return go(f'/materials?edit={i}' if inv.ENABLED else '/materials')
     except Exception as e:return err(req,e)
 @app.get('/rules',dependencies=[Depends(auth)])
 def rule_page(req:Request,original:str='',source_unit:str='',mid:int=0,repair:int=0):

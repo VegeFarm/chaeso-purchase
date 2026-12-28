@@ -11,11 +11,11 @@
 .inventory-status{display:inline-block;font-size:12px;font-weight:700;padding:3px 7px;border-radius:6px;background:#eef4ef;color:#285c42}
 .inventory-muted{background:#f0f1f0;color:#757575}.inventory-warn{background:#fff0e0;color:#ac5316}
 .inventory-setup-actions{display:flex;flex-wrap:wrap;gap:12px;align-items:center}
-.inventory-materials-table{min-width:1180px}
+.editor .inventory-fields{grid-template-columns:repeat(2,minmax(0,1fr))}.editor details,.inventory-summary details{margin:12px 0}.inventory-summary summary,.editor summary{cursor:pointer;color:#206747;font-weight:600}.editor .inventory-fields>div{min-width:0}.editor h3{margin-top:20px}
 @media(max-width:1000px){.inventory-fields{grid-template-columns:repeat(2,minmax(130px,1fr))}.inventory-frame{height:calc(100vh - 145px)}}
 @media(max-width:800px){.inventory-frame{height:85vh}.inventory-fields{grid-template-columns:1fr 1fr}}
 {% endif %}</style><script defer src="/static/v2.js?v=206"></script><script src="/static/search.js?v=200" defer></script><script src="/static/dashboard.js?v=1.6" defer></script><script src="/static/registration.js?v=200" defer></script></head><body data-page="{{view}}">
-<header class="brand"><strong>{{"채소팜 매입·재고관리" if inventory_enabled else "채소팜 매입관리"}}</strong><span class="tag">{{"v2.1.0" if inventory_enabled else "v2.0.8"}}</span></header>
+<header class="brand"><strong>{{"채소팜 매입·재고관리" if inventory_enabled else "채소팜 매입관리"}}</strong><span class="tag">{{"v2.1.1" if inventory_enabled else "v2.0.8"}}</span></header>
 {% macro navicon(key) -%}
 <svg class="nav-icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
 {% if key in ['overview','inventory_today'] %}<path d="M3 3v18h18"/><rect x="6" y="13" width="3" height="5" rx=".6"/><rect x="11" y="9" width="3" height="9" rx=".6"/><rect x="16" y="5" width="3" height="13" rx=".6"/>
