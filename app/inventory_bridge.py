@@ -92,7 +92,7 @@ def master_state():
 
 def master_write(operation, data):
     import json
-    if operation not in {'masterToggle','masterActivate'}:
+    if operation not in {'masterToggle','masterActivate','masterApplyUnit'}:
         raise ValueError('지원하지 않는 재고 설정')
     r=request('/api/'+operation,'POST',body=json.dumps(data,ensure_ascii=False).encode('utf-8'),
               headers={'Content-Type':'application/json','X-Farm':'1'})

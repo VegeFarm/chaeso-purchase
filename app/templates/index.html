@@ -15,7 +15,7 @@
 @media(max-width:1000px){.inventory-fields{grid-template-columns:repeat(2,minmax(130px,1fr))}.inventory-frame{height:calc(100vh - 145px)}}
 @media(max-width:800px){.inventory-frame{height:85vh}.inventory-fields{grid-template-columns:1fr 1fr}}
 {% endif %}</style><script defer src="/static/v2.js?v=206"></script><script src="/static/search.js?v=200" defer></script><script src="/static/dashboard.js?v=1.6" defer></script><script src="/static/registration.js?v=200" defer></script></head><body data-page="{{view}}">
-<header class="brand"><strong>{{"채소팜 매입·재고관리" if inventory_enabled else "채소팜 매입관리"}}</strong><span class="tag">{{"v2.1.6" if inventory_enabled else "v2.0.8"}}</span></header>
+<header class="brand"><strong>{{"채소팜 매입·재고관리" if inventory_enabled else "채소팜 매입관리"}}</strong><span class="tag">{{"v2.2.0" if inventory_enabled else "v2.0.8"}}</span></header>
 {% macro navicon(key) -%}
 <svg class="nav-icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
 {% if key in ['overview','inventory_today'] %}<path d="M3 3v18h18"/><rect x="6" y="13" width="3" height="5" rx=".6"/><rect x="11" y="9" width="3" height="9" rx=".6"/><rect x="16" y="5" width="3" height="13" rx=".6"/>
@@ -53,10 +53,10 @@
     {{nav('/slips','slips','전표관리')}}
     {{nav('/records','records','매입기록')}}
   </details>
-  <details {{'open' if view in ['overview','materials','rules']}}>
+  <details {{'open' if view in ['overview','materials','rules','transfer']}}>
     <summary class="nav-section">상품 설정<svg class="nav-chevron" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m6 9 6 6 6-6"/></svg></summary>
     {{nav('/materials','materials','원물관리')}}
-    {{nav('/rules','rules','상품 연결·환산규칙')}}
+    {{nav('/rules','rules','상품 환산관리')}}
   </details>
   <details {{'open' if view=='backup'}}>
     <summary class="nav-section">시스템<svg class="nav-chevron" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m6 9 6 6 6-6"/></svg></summary>
@@ -77,7 +77,7 @@
 
 {% macro token() %}<input type="hidden" name="csrf" value="{{csrf}}">{% endmacro %}
 {% macro options(ms, selected=0) %}{% for m in ms %}<option value="{{m.id}}" data-unit="{{m.unit or ''}}" data-display="{{m.display_unit or m.unit or ''}}" data-ratio="{{m.display_factor or 1}}"  {% if m.id==selected %}selected{% endif %}>{{m.name}}</option>{% endfor %}{% endmacro %}
-{% macro picker(ms, field='material_id', selected=0, all_items=false) %}<span class="material-picker" data-material-picker><select name="{{field}}" required aria-label="원물 선택">{% if all_items %}<option value="0" {% if not selected %}selected{% endif %}>전체</option>{% else %}<option value="" {% if not selected %}selected{% endif %}>원물 선택</option>{% endif %}{{options(ms,selected)}}</select></span>{% endmacro %}
+{% macro picker(ms, field='material_id', selected=0, all_items=false) %}<span class="material-picker" data-material-picker><select name="{{field}}" required aria-label="원물 선택">{% if all_items %}<option value="0" {% if not selected %}selected{% endif %}>전체</option>{% else %}<option value="" data-display="" {% if not selected %}selected{% endif %}>원물 선택</option>{% endif %}{{options(ms,selected)}}</select></span>{% endmacro %}
 {% macro filters() %}<section><form method="get" class="row"><div><label>시작일</label><br><input type="date" name="start" value="{{start}}"></div><div><label>종료일</label><br><input type="date" name="end" value="{{end}}"></div><div><label>원물</label><br>{{picker(ms,'mid',mid,true)}}</div><button>조회</button><a class="btn alt" href="/export.xlsx?start={{start}}&end={{end}}&mid={{mid}}">엑셀 다운로드</a></form></section>{% endmacro %}
 {% macro pager() %}<p class="muted">{{n|num}}건 · {{offset+1 if n else 0}}–{{[offset+100,n]|min}} {% if offset>0 %}<a href="?start={{start}}&end={{end}}&mid={{mid}}&offset={{[0,offset-100]|max}}">이전</a>{% endif %} {% if offset+100<n %}<a href="?start={{start}}&end={{end}}&mid={{mid}}&offset={{offset+100}}">다음</a>{% endif %}</p>{% endmacro %}
 {% if view in ['inventory_today','inventory_flow'] %}<iframe class="inventory-frame" title="{{'오늘 재고' if view=='inventory_today' else '품목별 흐름'}}" src="/inventory/frame/#{{inventory_hash}}"></iframe>{% elif view in ['overview','prices'] %}{% include 'overview.html' %}{% elif view=='home' %}<h1>매입 대시보드</h1><p class="muted">{{today}} · 등록 완료된 매입기록 기준</p><div class="cards">{% for title,value in [('오늘 매입금액',total|money),('이달 매입금액',month|money),('등록 원물',count|num~'개'),('미처리 품목 행',pending|num~'개')] %}<section><span class="muted">{{title}}</span><div class="metric">{{value}}</div></section>{% endfor %}</div>
@@ -100,6 +100,7 @@
 {% if not mid %}<section><h2>상품별 매입 집계</h2><details class="guide"><summary>매입량과 단가 계산 기준</summary><p class="muted">평균단가 = 총매입금액 ÷ 기록수량. 표시 매입량은 별도 표시단위와 일치하는 전표 원본 수량을 우선 사용합니다. 과거 이전 기록 및 원본 단위가 다른 품목은 기록수량 ÷ 표시단위당 수량으로 환산한 값입니다. 미설정 시 기록수량을 그대로 표시합니다.{% if not mid %} 전체 상품은 단위가 서로 다를 수 있어 총매입량 및 평균단가를 합산하지 않습니다.{% endif %}</p></details><div class="scroll settings-table-scroll"><table id="dashboard-products"><thead><tr><th>상품명</th><th class="num">총매입량</th><th class="num">평균단가</th><th class="num">총매입금액</th></tr></thead><tbody>{% for r in summaries %}<tr><td><a href="/?start={{start}}&amp;end={{end}}&amp;mid={{r.material_id}}">{{r.name}}</a></td><td class="num">{{r.display_q|num}} {{r.display_unit or r.unit}}</td><td class="num">{{cost_price(r.a,r.q)|price_label(r.unit)}}</td><td class="num">{{r.a|money}}</td></tr>{% else %}<tr><td colspan="4">해당 기간 매입기록 없음</td></tr>{% endfor %}</tbody></table></div></section>{% endif %}
 {% if mid %}<section><h2>일별 매입내역 · {{selected.name}}</h2>{{pager()}}<div class="scroll settings-table-scroll"><table id="dashboard-daily"><thead><tr><th>매입일</th><th class="num">총매입량</th><th class="num">평균단가</th><th class="num">직전 대비</th><th class="num">7일 평균</th><th class="num">30일 평균</th><th class="num">총매입금액</th></tr></thead><tbody>{% for r in rs %}<tr><td>{{r.day}}</td><td class="num">{{r.display_q|num}} {{display_unit}}</td><td class="num">{{cost_price(r.a,r.q)|price_label(price_unit)}}</td><td class="num {{r.change|change_class}}" title="{% if r.previous_day %}{{r.previous_day}} · {{r.previous_price|price_label(price_unit)}}{% endif %}">{{r.change|percent_label}}</td><td class="num">{{r.avg7|price_label(price_unit)}}</td><td class="num">{{r.avg30|price_label(price_unit)}}</td><td class="num">{{r.a|money}}</td></tr>{% else %}<tr><td colspan="7">해당 기간 매입기록 없음</td></tr>{% endfor %}</tbody></table></div>{{pager()}}</section>{% endif %}
 {% elif view=='upload' %}<h1>명세서 등록</h1><div class="steps"><b>① 불러오기</b><span>② 품목 확인</span><span>③ 매입 등록</span></div><section><h2>명세서 불러오기</h2><form method="post" enctype="multipart/form-data">{{token()}}<label>마켓봄 거래명세서 링크</label><input class="wide" name="url" placeholder="https://wholesalesales.marketbom.com/statement/…"><p class="muted">또는 렌더링 완료된 거래명세서 HTML 파일 (둘 중 하나만)</p><input type="file" name="html" accept=".html,.htm"><p><button>분석 및 미리보기</button></p></form><p class="muted">분석 후 전표 미리보기에서 별도로 매입 반영을 확인합니다. 주문·재고·텔레그램에는 자동 전송하지 않습니다.</p></section>
+{% elif view=='transfer' %}{% include 'transfer.html' %}
 {% elif view=='inventory_products' %}{% include 'inventory_products.html' %}
 {% elif view in ['materials','rules'] %}{% include 'settings.html' %}
 

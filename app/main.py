@@ -9,6 +9,7 @@ from fastapi.responses import HTMLResponse,RedirectResponse,StreamingResponse,JS
 from starlette.concurrency import run_in_threadpool
 from uuid import uuid4
 from . import inventory_bridge as inv
+from . import shared_units as common
 from fastapi.templating import Jinja2Templates
 from fastapi.staticfiles import StaticFiles
 from openpyxl.cell import WriteOnlyCell
@@ -37,7 +38,7 @@ async def lifespan(app):
 app=FastAPI(title='채소팜 매입·재고관리' if inv.ENABLED else '채소팜 매입관리',lifespan=lifespan,docs_url=None,redoc_url=None,openapi_url=None)
 app.mount('/static', StaticFiles(directory=os.path.join(os.path.dirname(__file__),'static')), name='static')
 t=Jinja2Templates(directory=os.path.join(os.path.dirname(__file__),'templates'))
-t.env.globals.update(rm=code,csrf=TOKEN,normalize_unit=unit,inventory_enabled=inv.ENABLED)
+t.env.globals.update(rm=code,csrf=TOKEN,normalize_unit=unit,inventory_enabled=inv.ENABLED,shared_enabled=common.ENABLED)
 def fmt(x):
     if x is None:return '—'
     if isinstance(x,(int,float,Decimal)):
@@ -110,6 +111,34 @@ def inventory_frame(asset:str):
         return HTMLResponse(str(exc),status_code=503)
     return Response(r.content,status_code=r.status_code,headers={'Content-Type':r.headers.get('Content-Type','application/octet-stream')})
 
+def stock_key_ok(req):
+    secret=os.getenv('STOCK_API_TOKEN','')
+    return len(secret)>=32 and hmac.compare_digest(req.headers.get('Authorization','').encode(),('Bearer '+secret).encode())
+
+@app.get('/api/unit-rules')
+def unit_rules(req:Request):
+    if not stock_key_ok(req):return JSONResponse({'error':'stock 인증 필요'},401)
+    try:
+        with engine.connect() as c:return common.stock_payload(c)
+    except ValueError as exc:return JSONResponse({'error':str(exc)},409)
+
+def stale_rules(body):
+    try:
+        payload=json.loads(body)
+        if not isinstance(payload,dict):return True
+        with engine.connect() as c:
+            version=payload.get('rulesVersion')
+            current=common.stock_payload(c)
+            if current['enabled'] and version==current['version']:return False
+            if not current['enabled'] and not version:return False
+            # Existing receipts are idempotent even when the rule has since changed.
+            # The inventory worker checks the digest of the full original request.
+            if payload.get('requestId') and inspect(c).has_table('cf_inventory_events'):
+                if c.execute(text('SELECT 1 FROM cf_inventory_events WHERE key_id=:k'),
+                             {'k':str(payload['requestId'])}).first():return False
+            return True
+    except (TypeError,ValueError):return True
+
 async def inventory_forward(req:Request,operation:str,stock=False):
     if not inv.ENABLED:raise HTTPException(404)
     if req.method=='POST':
@@ -127,6 +156,10 @@ async def inventory_forward(req:Request,operation:str,stock=False):
         bearer=req.headers.get('Authorization','')
         if not bearer.startswith('Bearer '):return JSONResponse({'error':'stock 인증 필요'},401)
         hdr['Authorization']=bearer
+        if operation=='register':
+            if not stock_key_ok(req):return JSONResponse({'error':'stock 인증 필요'},401)
+            if await run_in_threadpool(stale_rules,body):
+                return JSONResponse({'error':'상품 환산규칙이 바뀌었습니다. stock 최신 버전에서 제품별 합계를 다시 열어 확인하세요.'},409)
     params={'date':req.query_params['date']} if operation=='archive' and 'date' in req.query_params else None
     try:
         r=await run_in_threadpool(lambda:inv.request('/api/'+operation,req.method,body=body,headers=hdr,params=params))
@@ -280,7 +313,7 @@ def inventory_products(req:Request,notice=''):
         selected={x['id']:x['name'] for x in state['setup'] if x.get('id') and not x.get('disabled')}
         available={r['material_id'] for r in rows}
         missing=sorted(name for mid,name in selected.items() if mid not in available)
-        return page(req,'inventory_products',rs=rows,selected_ids=selected,inventory=state,missing_rules=missing,notice=notice)
+        return page(req,'inventory_products',rs=rows,selected_ids=selected,changes=[x for x in state['setup'] if x.get('unitChange')],inventory=state,missing_rules=missing,notice=notice)
     except inv.InventoryUnavailable as exc:
         return page(req,'error',message=str(exc))
 
@@ -288,9 +321,9 @@ def inventory_products(req:Request,notice=''):
 def inventory_product_switch(req:Request,version:str=Form(...),work_date:str=Form(...),
                              material_id:int=Form(0),action:str=Form(...)):
     if not inv.ENABLED:raise HTTPException(404)
-    if action not in ('enable','disable','start'):raise HTTPException(400)
+    if action not in ('enable','disable','start','applyUnit'):raise HTTPException(400)
     try:
-        inv.master_write('masterActivate' if action=='start' else 'masterToggle',
+        inv.master_write({'start':'masterActivate','applyUnit':'masterApplyUnit'}.get(action,'masterToggle'),
             {'version':version,'date':work_date,'requestId':str(uuid4()),'id':material_id,'enable':action=='enable'})
         return go('/inventory/today' if action=='start' else '/inventory/products')
     except (ValueError,inv.InventoryUnavailable) as exc:
@@ -321,20 +354,52 @@ def material_edit(req:Request,i:int,material_name:str=Form(...),base_unit:str=Fo
             if old and old!=base_unit.strip() and (c.execute(select(records.c.id).where(records.c.material_id==i).limit(1)).first() or c.execute(select(rules.c.id).where(rules.c.material_id==i).limit(1)).first()):
                 raise ValueError('매입기록이나 환산규칙이 있는 원물은 기록단위를 바꿀 수 없습니다.')
             rename(c,i,material_name,base_unit,display_unit,display_factor)
+            if common.ENABLED:common.refresh_box(c,i)
         return go('/materials')
     except Exception as e:return err(req,e)
 @app.get('/rules',dependencies=[Depends(auth)])
 def rule_page(req:Request,original:str='',source_unit:str='',mid:int=0,repair:int=0):
     with engine.connect() as c:
         ms=get_materials(c);rs=sorted(c.execute(select(rules,materials.c.name.label('material_name'),materials.c.unit.label('base')).outerjoin(materials)).mappings().all(),key=lambda r:(korean_key(r['original']),r['id']))
+        extra={'shared_config':common.configs(c)} if common.ENABLED else {}
     focus=next((r for r in rs if r['id']==repair or (not repair and original and key(original)==key(r['original']))),None)
-    return page(req,'rules',focus=focus,ms=ms,rs=rs,original=original,source_unit=source_unit,mid=mid,repair=repair)
+    return page(req,'rules',focus=focus,ms=ms,rs=rs,original=original,source_unit=source_unit,mid=mid,repair=repair,**extra)
 @app.post('/rules',dependencies=[Depends(auth),Depends(csrf)])
-def rule_save(req:Request,original:str=Form(...),material_id:int=Form(...),source_unit:str=Form(''),multiplier:str=Form(...),use:str=Form(...),replace:str=Form('')):
+def rule_save(req:Request,original:str=Form(...),material_id:int=Form(...),source_unit:str=Form(''),multiplier:str=Form(...),use:str=Form(...),replace:str=Form(''),shared_json:str=Form(''),shared_before:str=Form('')):
     try:
-        with engine.begin() as c:serialize(c);save_rule(c,original,material_id,source_unit,multiplier,active(use),replace=='yes')
+        with engine.begin() as c:
+            serialize(c)
+            save_rule(c,original,material_id,source_unit,multiplier,active(use),replace=='yes')
+            common.save(c,material_id,shared_json,shared_before)
         return go('/rules')
     except Exception as e:return err(req,e)
+@app.get('/rules/transfer',dependencies=[Depends(auth)])
+def transfer_page(req:Request,done:int=0):
+    if not common.ENABLED:raise HTTPException(404)
+    with engine.connect() as c:
+        rows=common.candidates(c)
+        count=len(common.configs(c))
+    return page(req,'transfer',candidates=rows,fingerprint=common.digest(rows),done=done,
+                ready=sum(not r['reason'] for r in rows),managed=count)
+
+@app.post('/rules/transfer',dependencies=[Depends(auth),Depends(csrf)])
+def transfer(req:Request,fingerprint:str=Form(...),chosen:list[int]=Form([])):
+    if not common.ENABLED:raise HTTPException(404)
+    try:
+        with engine.begin() as c:
+            serialize(c)
+            rows=common.candidates(c)
+            if common.digest(rows)!=fingerprint:
+                raise ValueError('설정이 변경되었습니다. 기존 규칙 가져오기를 다시 열어 주세요.')
+            ids=set(chosen)
+            if not ids or not ids.issubset({r['mid'] for r in rows if not r['reason']}):
+                raise ValueError('가져올 수 있는 상품을 선택하세요.')
+            for r in rows:
+                if r['mid'] in ids:common.write_config(c,{'id':r['mid']},r['cfg'])
+            common.stock_payload(c)
+        return go('/rules/transfer?done='+str(len(ids)))
+    except Exception as e:return err(req,e)
+
 @app.get('/upload',dependencies=[Depends(auth)])
 def upload_page(req:Request):return page(req,'upload')
 @app.post('/upload',dependencies=[Depends(auth),Depends(csrf)])
@@ -419,6 +484,7 @@ def pending(req:Request,selected:int|None=None,applied:int|None=None,excluded:in
         # identifies a visible pending line. Keep all real transaction lines separate.
         missing_by_id={m['id']:m for m in missing}
         alias_ids=dict(c.execute(select(aliases.c.name_key,aliases.c.material_id)).all())
+        known=common.configs(c) if common.ENABLED else {}
         rule_map={rule.name_key:rule for rule in c.execute(
             select(rules,materials.c.name.label('material_name'),materials.c.unit.label('base')).outerjoin(materials)
         ).mappings()}
@@ -436,7 +502,7 @@ def pending(req:Request,selected:int|None=None,applied:int|None=None,excluded:in
                 status='연결 원물 없음'
             else:
                 try:
-                    status=resolve_rule(r,rule,rule.material_name)['status']
+                    status=common.resolve_purchase(c,r,rule,{'name':rule.material_name,'unit':rule.base},known=known)['status']
                 except ValueError:
                     status='환산 확인 필요'
                 if status=='입력완료':
@@ -573,7 +639,7 @@ def backup(req:Request):return page(req,'backup')
 def backup_download():
     # Serialize against writes for a consistent snapshot; no credentials are included.
     with engine.begin() as c:
-        serialize(c);data={tab.name:[dict(r) for r in c.execute(select(tab)).mappings()] for tab in [materials,aliases,rules,slips,lines,records,batches,audit]}
+        serialize(c);data={tab.name:[dict(r) for r in c.execute(select(tab)).mappings()] for tab in [materials,aliases,rules,slips,lines,records,batches,audit,shared_units]}
     b=io.BytesIO(json.dumps({'version':1,'data':data},ensure_ascii=False,default=str).encode());return StreamingResponse(b,media_type='application/json',headers={'Content-Disposition':'attachment; filename="chaesofarm-purchase-backup.json"'})
 @app.get('/api/v1/materials',dependencies=[Depends(auth)])
 def api_materials():

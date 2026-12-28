@@ -14,10 +14,16 @@
 #inventory-products .settings-table-scroll{max-height:65vh;overflow:auto}
 #inventory-products th{position:sticky;top:0;background:#f1f4f2}
 </style>
-<div class="vhead"><div><h1>재고 상품관리</h1><p class="muted">사용 중인 상품 연결·환산규칙만 표시합니다. 같은 원물에 연결된 상품은 함께 선택되며 재고는 한 번만 계산합니다.</p></div>
+<div class="vhead"><div><h1>재고 상품관리</h1><p class="muted">상품 환산관리에서 사용 중인 규칙만 표시합니다. 같은 원물에 연결된 상품은 함께 선택되며 재고는 한 번만 계산합니다.</p></div>
 {% if not inventory.active %}<form method="post" action="/inventory/products">{{register_fields()}}<button name="action" value="start" {% if not selected_ids %}disabled{% endif %}>재고 시작</button></form>{% endif %}</div>
 {% if notice %}<section role="alert" class="warntext">{{notice}}</section>{% endif %}
-{% if missing_rules %}<p class="warntext">사용 중인 규칙이 없는 기존 재고는 그대로 유지됩니다. 상품 연결·환산규칙을 확인하세요. {{missing_rules|join(', ')}}</p>{% endif %}
+{% if missing_rules %}<p class="warntext">사용 중인 규칙이 없는 기존 재고는 그대로 유지됩니다. 상품 환산관리를 확인하세요. {{missing_rules|join(', ')}}</p>{% endif %}
+{% if changes %}<section><h2>새 재고 기준 적용</h2>
+<p>해당 상품의 당일 입고·수정·주문 전에만 변경할 수 있습니다. 기존 기초재고와 단가는 새 단위로 환산되고 마감 내역은 유지됩니다.</p>
+{% for x in changes %}<form method="post" action="/inventory/products" class="row">{{register_fields()}}
+<input type="hidden" name="material_id" value="{{x.id}}">
+<strong>{{x.name}}</strong><span>{{x.unit}} → {{x.unitChange.unit}} (1{{x.unitChange.unit}} = {{x.unitChange.divisor|quantity_label(x.record)}})</span>
+<button name="action" value="applyUnit">새 재고 기준 적용</button></form>{% endfor %}</section>{% endif %}
 <section id="inventory-products" class="settings-list" data-table-search>
 <input class="searchbox" data-row-search type="search" placeholder="상품명 검색" aria-label="상품명 검색">
 <p class="muted">체크하면 바로 저장합니다. 기초재고와 당일 거래가 없는 품목만 해제할 수 있습니다.</p>
@@ -29,6 +35,6 @@
 <td><form method="post" action="/inventory/products">{{register_fields()}}
 <input type="hidden" name="material_id" value="{{r.material_id}}">
 <button class="product-switch" role="checkbox" aria-label="{{r.original}} 재고관리" aria-checked="{{'true' if checked else 'false'}}" name="action" value="{{'disable' if checked else 'enable'}}"><i aria-hidden="true">{{'✓' if checked else ''}}</i>{{'사용' if checked else '미사용'}}</button></form></td></tr>
-{% else %}<tr><td colspan="4">사용 중인 상품 연결·환산규칙이 없습니다.</td></tr>{% endfor %}
+{% else %}<tr><td colspan="4">사용 중인 환산규칙이 없습니다.</td></tr>{% endfor %}
 </tbody></table></div></section>
 <script src="/static/inventory-products.js" defer></script>

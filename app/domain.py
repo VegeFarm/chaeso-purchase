@@ -183,8 +183,10 @@ def resolve(c,r,*,preview=False):
     if excluded_status(r):return {'status':excluded_status(r)}
     rule=c.execute(select(rules).where(rules.c.name_key==key(r['original']))).mappings().first()
     if rule is None:return {'status':'미등록상품'}
-    i=rule['material_id'];n=c.execute(select(materials.c.name).where(materials.c.id==i)).scalar_one()
-    result=resolve_rule(r,rule,n)
+    from .shared_units import resolve_purchase
+    i=rule['material_id']
+    material=c.execute(select(materials).where(materials.c.id==i)).mappings().one()
+    result=resolve_purchase(c,r,rule,material)
     if preview and result['status']=='단위 불일치':
         result.update(suggested_factor=rule['multiplier'],rule_unit=rule['unit'])
     return result

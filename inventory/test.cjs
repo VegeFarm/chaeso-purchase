@@ -497,3 +497,106 @@ test('부족 목록 가나다순 · 단위 없이 소수 두 자리 · 기존 �
  const html=screen(d,'overview');assert.doesNotMatch(html,/품목 순서/);
  assert.match(html,/부족상품 보기/);
 });
+
+test('상품 환산관리와 재고 연동 · 기존 재고 보호',async t=>{
+ const oldFlag=process.env.SHARED_RULES_ENABLED;
+ process.env.SHARED_RULES_ENABLED='1';
+ t.after(()=>{if(oldFlag==null)delete process.env.SHARED_RULES_ENABLED;else process.env.SHARED_RULES_ENABLED=oldFlag});
+ // The entire suite runs exclusively against the in-memory SQLite database.
+ db.exec(`DELETE FROM cf_inventory_head; DELETE FROM cf_inventory_days; DELETE FROM cf_inventory_events; DELETE FROM cf_inventory_outbox;
+ DELETE FROM purchase_materials; DELETE FROM purchase_rules; DELETE FROM purchase_slips; DELETE FROM purchase_lines; DELETE FROM purchase_records;
+ CREATE TABLE purchase_shared_units(material_id INTEGER PRIMARY KEY,config TEXT NOT NULL);
+ INSERT INTO purchase_materials VALUES(1,'방울토마토','kg','BOX',4.5),(2,'고수','단','BOX',10),(3,'통로메인','BOX','BOX',1),
+  (4,'양송이','kg','BOX',2),(5,'아보카도','개','BOX',30),(6,'단위대기','kg',NULL,NULL),(7,'허브','100g','kg',10);
+ INSERT INTO purchase_rules VALUES(1,'BOX',4.5,TRUE),(2,'BOX',10,TRUE),(3,'BOX',1,TRUE),(4,'BOX',2,TRUE),(5,'BOX',30,TRUE),(6,'KG',1,TRUE),(7,'KG',10,TRUE);
+ INSERT INTO purchase_slips VALUES(1,'A','2026-12-29',0,0);
+ INSERT INTO purchase_lines VALUES(1,1,'입력완료',1,'BOX','방울토마토',27000),(2,1,'입력완료',1,'BOX','고수',30000),
+  (3,1,'입력완료',4,'KG','통로메인',50000),(4,1,'입력완료',1,'BOX','양송이',20000),
+  (5,1,'입력완료',1,'BOX','아보카도',30000),(7,1,'입력완료',2,'KG','허브',22000);
+ INSERT INTO purchase_records VALUES(1,'2026-12-29',1,1,4.5,27000),(2,'2026-12-29',2,2,5,30000),
+  (3,'2026-12-29',3,3,2,50000),(4,'2026-12-29',4,4,2,20000),(5,'2026-12-29',5,5,30,30000),(7,'2026-12-29',7,7,20,22000)`);
+ const set=(id,unit,grams,divisor,box,sales={})=>db.prepare('INSERT OR REPLACE INTO purchase_shared_units VALUES(?,?)').run(id,JSON.stringify({unit,grams,divisor,box,sales}));
+ const toggle=(id,enable=true)=>post('masterToggle',{id,enable});
+ const pos=async id=>{const d=await state(),c=create(d,true);return c.netPosition(d.items.find(x=>x.id===id))};
+ const order=lines=>({...reg(0,true,1),lines});
+ const change=id=>post('masterApplyUnit',{id});
+ const getLink=async id=>(await handle('masterState')).setup.find(x=>x.id===id);
+ const row=async name=>(await handle('stock')).rows.find(x=>x.name===name);
+ set(1,'팩',500,0.5,9);set(2,'단',350,1,10);set(3,'박스',2000,1,1,{통:200});
+ set(5,'개',null,1,30);set(6,'팩',500,null,null);set(7,'kg',1000,10,null);
+ await t.test('신규 등록 · 4.5kg 9팩, 고수 실입고 5단, 통로메인 2박스, 100g·개 단위 보존',async()=>{
+  assert.equal((await handle('masterState')).materials.find(m=>m.id===6).suggestion.unit,'kg');
+  for(const id of [1,2,3,4,5,6,7])await toggle(id);
+  await post('masterActivate',{});
+  assert.equal((await row('방울토마토')).incoming,9);assert.equal((await pos(1)).average,3000);
+  assert.equal((await row('고수')).incoming,5);assert.equal((await pos(2)).lots.find(l=>l.lineId===2||l.qty===5)?.price,6000);
+  assert.equal((await row('아보카도')).incoming,30);assert.equal((await row('허브')).incoming,2);
+  assert.equal((await row('통로메인')).unit,'BOX');assert.equal((await row('통로메인')).incoming,2);
+  const before=(await row('통로메인')).remaining;
+  await post('register',order([{name:'방울토마토',unit:'팩',qty:6},{name:'통로메인',unit:'박스',qty:1.55}]));
+  assert.equal((await row('방울토마토')).remaining,3);assert.equal((await pos(1)).value,9000);
+  assert.equal((await row('통로메인')).remaining,Number((before-1.55).toFixed(8)));
+ });
+ await t.test('stock의 작업일·버전 누락 및 규칙 변경 중 등록 경합 차단',async()=>{
+  const input=await cmd('register',order([{name:'방울토마토',unit:'팩',qty:1}]));
+  const original=await row('방울토마토');
+  for(const wrong of [{date:null},{date:undefined},{date:''},{date:'2026-12-28'},{version:undefined}]){
+   await assert.rejects(handle('register',{...input,...wrong},'stock'),/새로고침/);
+  }
+  const winner=await cmd('register',order([{name:'방울토마토',unit:'팩',qty:1}]));
+  const changes=await Promise.allSettled([handle('register',winner,'stock'),handle('register',input,'stock')]);
+  assert.equal(changes.filter(r=>r.status==='fulfilled').length,1);
+  assert.match(changes.find(r=>r.status==='rejected').reason.message,/새로고침/);
+  assert.equal((await row('방울토마토')).remaining,original.remaining-1);
+  await post('undo',{id:changes.find(r=>r.status==='fulfilled').value.batch});
+  assert.deepEqual(await row('방울토마토'),original);
+ });
+ await t.test('과거 화면과 같은 단위라도 바뀐 통당 중량은 재확인',async()=>{
+  const before=await cmd('register',order([{name:'통로메인',unit:'박스',qty:1}]));
+  set(3,'박스',2000,1,1,{통:210});
+  await assert.rejects(handle('register',before),/새로고침/);
+  assert.equal((await getLink(3)).unitChange,null);
+ });
+ await t.test('기존 kg 자동 변경 없음 · 당일 입고·주문 시 전환 보류',async()=>{
+  set(4,'팩',500,0.5,4);
+  const p=await getLink(4);
+  assert.equal(p.unit,'kg');assert.equal(p.unitChange.unit,'팩');assert.equal(p.unitChange.divisor,0.5);
+  assert.equal((await row('양송이')).incoming,2);
+  assert.match(screen(await state(),'overview'),/재고 상품관리에서 새 기준/);
+  await assert.rejects(post('register',order([{name:'양송이',unit:'팩',qty:1}])),/재고 상품관리/);
+  await assert.rejects(change(4),/당일/);
+  set(1,'팩',250,0.25,18);
+  await assert.rejects(post('register',order([{name:'방울토마토',unit:'팩',qty:1}])),/재고 상품관리/);
+  await assert.rejects(post('register',{...order([{name:'허브',unit:'kg',qty:1}]),add:false}),/재고 상품관리/);
+  set(1,'팩',500,0.5,9);
+ });
+ await t.test('마감 다음날 적용 · 수량과 단가 변환, 재고 원가 및 과거 마감 기록 유지',async()=>{
+  const before=await pos(4);
+  db.exec(`INSERT INTO purchase_slips VALUES(2,'B','2026-12-30',0,0);
+   INSERT INTO purchase_lines VALUES(8,2,'입력완료',1,'BOX','방울토마토',27000);
+   INSERT INTO purchase_records VALUES(8,'2026-12-30',1,8,4.5,27000)`);
+  await post('close',{reviewed:true});
+  const archive=await handle('archive',{date:'2026-12-29'});
+  set(1,'kg',1000,1,4.5);
+  await assert.rejects(change(1),/미리 등록한 입고/);
+  const preloaded=await row('방울토마토');
+  assert.equal(preloaded.unit,'팩');assert.equal(preloaded.incoming,9);assert.equal(preloaded.remaining,12);
+  set(1,'팩',500,0.5,9);
+  await change(4);
+  assert.equal((await row('양송이')).opening,4);assert.equal((await row('양송이')).unit,'팩');
+  assert.equal((await pos(4)).value,before.value);assert.equal((await pos(4)).average,5000);
+  assert.deepEqual(await handle('archive',{date:'2026-12-29'}),archive);
+  await post('register',order([{name:'양송이',unit:'팩',qty:1}]));
+  assert.equal((await row('양송이')).remaining,3);
+  process.env.SHARED_RULES_ENABLED='0';
+  assert.equal((await row('양송이')).unit,'팩');assert.equal((await row('양송이')).remaining,3);
+  process.env.SHARED_RULES_ENABLED='1';
+ });
+ await t.test('미사용 품목에 새 기준만 반영 · 사용 상태 별도 유지',async()=>{
+  await toggle(6,false);set(6,'팩',500,0.5,null);
+  await assert.rejects(toggle(6),/재고 상품관리/);
+  await change(6);
+  assert.equal((await getLink(6)).disabled,true);assert.equal(await row('단위대기'),undefined);
+  await toggle(6);assert.equal((await row('단위대기')).unit,'팩');
+ });
+});

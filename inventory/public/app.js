@@ -380,7 +380,9 @@ async function write(kind,fields){
 }
 function alertsHtml(){
  const banner=(msg,controls='')=>'<div class="v-alert"><span>'+safe(msg)+'</span>'+controls+'</div>';
- const mappingNotice=data.mappingNotices?.length?banner('매입 원물의 단위·환산 설정 변경 · '+data.mappingNotices.join(', ')+' · 기존 재고 환산값은 유지됩니다.',btn('품목 확인','mapping','','small')):'';
+ const waiting=items.filter(p=>data.unitChanges?.[p.id]).map(p=>p.name);
+ const sharedNotice=waiting.length?banner('기존 재고 기준 유지 중 · '+waiting.join(', ')+' · 재고 상품관리에서 새 기준을 적용하세요. 당일 거래가 있다면 마감 후 다음 작업일 첫 거래 전에 적용하세요.'):'';
+ const mappingNotice=sharedNotice+(data.mappingNotices?.length?banner('매입 원물의 단위·환산 설정 변경 · '+data.mappingNotices.join(', ')+' · 기존 재고 환산값은 유지됩니다.',btn('품목 확인','mapping','','small')):'');
  if(!data.active)return banner('시작 전 · 12.28 남은수량으로 12.29 기초재고를 설정합니다. 저장 후 연결 내역을 검토하세요.')+mappingNotice;
  return mappingNotice+(data.autoNotice?banner("자동 마감 대기 · "+data.autoNotice,btn("새로고침","refresh","","small")):"")+(data.date!==data.now?banner('현재 작업일 '+data.date+' · 한국 날짜 '+data.now+' · 등록 전 작업일을 확인하세요.'):'')+
  (data.setup.some(x=>!x.id)?banner('미연결 보류 '+data.setup.filter(x=>!x.id).length+'품목 · 재고 및 주문 합계에 미포함','<details class="pending-items"><summary>미연결 품목 '+data.setup.filter(x=>!x.id).length+'개</summary><div>'+data.setup.filter(x=>!x.id).map(x=>safe(x.name)).join('<br>')+'</div></details>'+btn('품목 연결','mapping','','small')):'')+
@@ -453,8 +455,12 @@ function suggestedForUnit(m,unit){
  if(!m?.purchaseBasis)return null;
  const b=m.purchaseBasis,requested=unit||b.display;
  if(!b.record)return null;
+ if(m.shared&&priceUnitKey(requested)===priceUnitKey(m.shared.unit))return m.shared;
  if(priceUnitKey(requested)===priceUnitKey(b.record))return {unit:requested,divisor:1,box:priceUnitKey(requested)==='BOX'?1:priceUnitKey(b.display)==='BOX'?b.quantityPerDisplay:null};
- if(priceUnitKey(requested)===priceUnitKey(b.display))return m.suggestion;
+ if(priceUnitKey(requested)===priceUnitKey(b.display)){
+  if(!m.shared)return m.suggestion;
+  return b.quantityPerDisplay?{unit:requested,divisor:b.quantityPerDisplay,box:priceUnitKey(requested)==='BOX'?1:null}:null;
+ }
  return null;
 }
 function applyMaterial(row,mode){

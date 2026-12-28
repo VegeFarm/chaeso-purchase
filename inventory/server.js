@@ -20,7 +20,7 @@ async function serve(req,res){
    const f=files[path];return reply(res,200,fs.readFileSync(__dirname+'/public/'+f,'utf8'),(f.endsWith('js')?'text/javascript':f.endsWith('css')?'text/css':'text/html')+'; charset=utf-8')
   }
   const kind=path.slice(5);
-  if(!path.startsWith('/api/')||!(stock?['stock','register']:['archive','state','masterState','masterToggle','masterActivate','edit','reset','close','undo','setup','retry','ack']).includes(kind))return reply(res,403,{error:'접근 불가'});
+  if(!path.startsWith('/api/')||!(stock?['stock','register']:['archive','state','masterState','masterToggle','masterApplyUnit','masterActivate','edit','reset','close','undo','setup','retry','ack']).includes(kind))return reply(res,403,{error:'접근 불가'});
   let input={date:url.searchParams.get('date')};
   if(['archive','stock','state','masterState'].includes(kind)){
    if(req.method!=='GET')return reply(res,405,{error:'조회 전용'});

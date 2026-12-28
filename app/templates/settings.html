@@ -1,8 +1,62 @@
 {% set mat=view=='materials' %}
-<div class="vhead"><div><h1>{{'원물관리' if mat else '상품 연결·환산규칙'}}</h1>
-<p class="muted">{{'평균단가를 계산할 단위와 매입량을 보여줄 단위를 정합니다.' if mat else '명세서에 적힌 품명을 원물과 연결하고 기록수량을 계산합니다.'}}</p></div>
-{% if focus %}<a class="btn" href="?new=1">＋ {{'원물' if mat else '규칙'}} 등록</a>{% else %}<button data-open="edit">＋ {{'원물' if mat else '규칙'}} 등록</button>{% endif %}</div>
-<dialog id="edit" class="editor" {% if focus or original or request.query_params.get('new') %}data-auto{% endif %}>
+{% set shared=not mat and shared_config is defined %}
+{% macro weight(g) -%}
+{{ ((g|float / 1000)|num ~ 'kg') if g|float>=1000 else (g|float|num ~ 'g') }}
+{%- endmacro %}
+{% if shared %}
+<style>
+.shared-editor .entry,#shared-fields{gap:9px}
+.shared-editor .entry>div,#shared-fields>div{display:grid;align-items:center;grid-template-columns:36% minmax(0,1fr)}
+#shared-fields{display:grid;margin:0;padding:0;border:none;min-width:0}
+#shared-fields .rule-row{display:flex;align-items:center;gap:6px}
+#shared-fields .rule-row :is(select,input){padding:7px 8px}
+#shared-fields .rule-row [data-unit]{width:88px;flex:none}
+#stock-rule:has([data-weight][hidden]) [data-unit]{width:100%}
+#shared-fields .rule-row [data-mass]{width:67px;flex:none}
+#shared-fields .rule-row input{flex:1;text-align:right}
+#shared-fields :disabled{cursor:default}
+#shared-fields .alt{min-height:32px;font-size:13px;padding:5px 9px;white-space:nowrap}
+#sales-rows>.rule-row+.rule-row{margin-top:6px}
+#shared-fields #additional{align-items:start}
+#shared-fields .sale-label{display:flex;align-items:center;min-height:41px}
+#shared-fields #add-sale{min-height:30px;padding:4px 8px}
+#sales-rows:empty:after{display:block;content:'다른 판매 단위가 있을 때 추가하세요.';color:#607568;font-size:13px;line-height:41px}
+.shared-editor .preview{gap:6px}
+.shared-editor .preview :is(h2,p){margin:0}
+.shared-editor .preview .pair{overflow-wrap:anywhere}
+.shared-editor .preview .pair:has([data-stock-count]){grid-template-columns:repeat(3,minmax(0,1fr))}
+.shared-editor .preview .pair:not(:first-child):has([data-stock-count]) b:nth-child(2){color:inherit}
+#shared-preview{white-space:pre-line;line-height:1.6;overflow-wrap:anywhere;color:#166344;font-weight:600}
+#shared-preview.warntext{color:#a74d11}
+.shared-editor .muted{font-size:12px;line-height:1.5}
+@media(max-height:940px){
+ #edit.shared-editor{max-height:96vh;padding-block:15px}
+ .shared-editor .entry,#shared-fields{gap:6px}
+ .shared-editor .entry :is(input,select){height:36px;padding-block:6px}
+ .shared-editor .entry button{padding-block:6px;min-height:36px}
+ .shared-editor .vhead{margin-bottom:9px}
+ .shared-editor .setup .preview{padding:10px 12px}
+ #shared-fields .sale-label{min-height:36px}
+ #sales-rows:empty:after{line-height:36px}
+}
+@media(max-width:555px){
+ #edit.shared-editor{padding:16px}
+ #shared-fields>div{grid-template-columns:1fr;gap:5px}
+ #shared-fields .rule-row [data-unit]{width:72px}
+ #shared-fields .rule-row [data-mass]{width:57px}
+ #shared-fields .rule-row :is(select,input){padding:6px 3px}
+ #edit.shared-editor .pair{font-size:13px!important}
+}
+</style>
+<script id="shared-config" type="application/json">{{shared_config|tojson}}</script>
+<script src="/static/shared-rules.js" defer></script>
+{% endif %}
+<div class="vhead"><div><h1>{{'원물관리' if mat else '상품 환산관리'}}</h1>
+<p class="muted">{{'평균단가를 계산할 단위와 매입량을 보여줄 단위를 정합니다.' if mat else '명세서에 적힌 품명을 원물과 연결하고 매입수량과 주문수량을 환산합니다.'}}</p></div>
+<div class="row">
+{% if not mat and shared_enabled %}<a class="btn alt" href="/rules/transfer">기존 규칙 가져오기</a>{% endif %}
+{% if focus %}<a class="btn" href="?new=1">＋ {{'원물' if mat else '규칙'}} 등록</a>{% else %}<button data-open="edit">＋ {{'원물' if mat else '규칙'}} 등록</button>{% endif %}</div></div>
+<dialog id="edit" class="editor{% if shared %} shared-editor{% endif %}" {% if focus or original or request.query_params.get('new') %}data-auto{% endif %}>
 <div class="vhead"><h2>{{'원물' if mat else '환산규칙'}} {{'수정' if focus else '등록'}}</h2><button type="button" class="alt" data-close>닫기</button></div>
 <datalist id="units">{% for u in ['kg','100g','g','BOX','통','단','개','팩','봉','EA','망','묶음'] %}<option value="{{u}}">{% endfor %}</datalist>
 <div class="setup">
@@ -21,12 +75,49 @@
 <div><label>원본단위</label><input name="source_unit" list="units" value="{{focus.unit if focus else source_unit}}" placeholder="제한 없음"></div>
 <div><label data-factor>환산수량</label><input name="multiplier" inputmode="decimal" value="{{focus.multiplier|num if focus else 1}}" required></div>
 <div><label>사용 여부</label><select name="use"><option>사용</option><option {{'selected' if focus and not focus.active}}>미사용</option></select></div>
+{% if shared %}
+<input type="hidden" name="shared_json" hidden><input type="hidden" name="shared_before" hidden>
+<fieldset id="shared-fields" disabled>
+  <div><label for="stock-basis">재고 기준</label>
+  <div class="rule-row" id="stock-rule">
+    <select id="stock-basis" data-unit>
+      <option value="">미설정 · 기존 방식 유지</option>
+      {% for u in ['박스','단','팩','kg','통','봉','개'] %}<option>{{u}}</option>{% endfor %}
+    </select>
+    <input id="stock-weight" data-weight aria-label="재고 1단위 중량" inputmode="decimal" placeholder="중량" hidden>
+    <select data-mass aria-label="재고 중량 단위" hidden><option>g</option><option>kg</option></select>
+  </div></div>
+  <div id="additional">
+    <div class="sale-label"><label for="add-sale">추가 환산</label><button class="alt" type="button" id="add-sale">＋ 추가</button></div>
+    <div>
+    <div id="sales-rows"></div>
+    <template id="sale-template">
+      <div class="rule-row">
+        <select data-unit aria-label="추가 판매 단위" required>
+          <option value="">단위</option>
+          {% for u in ['통','단','개','팩','봉','박스'] %}<option>{{u}}</option>{% endfor %}
+        </select>
+        <input data-weight aria-label="판매 1단위 중량" inputmode="decimal" placeholder="중량" required>
+        <select data-mass aria-label="판매 중량 단위"><option>g</option><option>kg</option></select>
+        <button type="button" class="alt" data-remove>삭제</button>
+      </div>
+    </template>
+  </div></div>
+  <span class="muted">재고 기준과 추가 환산은 같은 원물에 연결된 모든 상품에 적용됩니다.</span>
+</fieldset>
+{% endif %}
 {% endif %}
 <button>{{'원물 저장' if mat else '저장'}}</button></form></div>
-<div class="preview"><h2>미리보기</h2><div data-result aria-live="polite"></div></div></div></dialog>
+<div class="preview"><h2>미리보기</h2><div data-result aria-live="polite"></div>{% if shared %}<div id="shared-preview" aria-live="polite" hidden></div><p class="muted">변경한 규격은 이후 주문에 적용됩니다. 기존 재고의 단위가 바뀌면 재고 상품관리에서 적용해 주세요.</p>{% endif %}</div></div></dialog>
 
 <section class="settings-list" data-table-search><input type="search" class="searchbox" data-row-search placeholder="{{'상품명 검색' if mat else '원본품명 또는 연결 원물 검색'}}"><p data-row-status hidden>검색 결과 없음</p>
-<div class="settings-table-scroll"><table class="{{'materials-table' if mat}}"><thead><tr>{% for h in (['표시될 상품명','기록단위','매입량 표시단위','표시단위당 수량','관리'] if mat else ['원본품명','연결 원물','원본단위','환산수량','상태','관리']) %}<th>{{h}}</th>{% endfor %}</tr></thead><tbody>
+<div class="settings-table-scroll"><table class="{{'materials-table' if mat}}"><thead><tr>{% for h in (['표시될 상품명','기록단위','매입량 표시단위','표시단위당 수량','관리'] if mat else ['원본품명','연결 원물','원본단위','환산수량'] + (['재고 기준','추가 환산'] if shared else []) + ['상태','관리']) %}<th>{{h}}</th>{% endfor %}</tr></thead><tbody>
 {% if mat %}{% for m in ms %}<tr data-search-row="{{m.name}}"><td><b>{{m.name}}</b></td><td>{{m.unit or '—'}}</td><td>{{m.display_unit or m.unit or '—'}}</td><td>{% if m.display_unit %}1 {{m.display_unit}} = {{m.display_factor|quantity_label(m.unit)}}{% else %}동일 단위{% endif %}</td><td><a href="?edit={{m.id}}">수정</a></td></tr>{% endfor %}
-{% else %}{% for r in rs %}<tr id="rule-{{r.id}}" data-search-row="{{r.original}} {{r.material_name or ''}}"><td><b>{{r.original}}</b></td><td>{{r.material_name or '연결 원물 없음'}}</td><td>{{r.unit or '제한 없음'}}</td><td>{{r.multiplier|num}}{% if r.base and normalize_unit(r.base)!=normalize_unit(r.unit) %}({{r.base}}){% endif %}</td><td><span class="{{'state-use' if r.active else 'state-unused'}}">{{'사용' if r.active else '미사용'}}</span></td><td><a href="?repair={{r.id}}#rule-{{r.id}}">수정</a></td></tr>{% endfor %}{% endif %}
+{% else %}{% for r in rs %}<tr id="rule-{{r.id}}" data-search-row="{{r.original}} {{r.material_name or ''}}"><td><b>{{r.original}}</b></td><td>{{r.material_name or '연결 원물 없음'}}</td><td>{{r.unit or '제한 없음'}}</td><td>{{r.multiplier|num}}{% if r.base and normalize_unit(r.base)!=normalize_unit(r.unit) %}({{r.base}}){% endif %}</td>
+{% if shared %}
+{% set cfg=shared_config.get(r.material_id|string) %}
+<td>{% if cfg %}{{ cfg.unit }}{% if cfg.grams and cfg.unit!='kg' %} · {{ weight(cfg.grams) }}{% endif %}{% else %}<span class="muted">미설정</span>{% endif %}</td>
+<td>{% if cfg and cfg.sales %}{% for u,g in cfg.sales.items() %}1{{u}} = {{weight(g)}}{{' · ' if not loop.last}}{% endfor %}{% else %}—{% endif %}</td>
+{% endif %}
+<td><span class="{{'state-use' if r.active else 'state-unused'}}">{{'사용' if r.active else '미사용'}}</span></td><td><a href="?repair={{r.id}}#rule-{{r.id}}">수정</a></td></tr>{% endfor %}{% endif %}
 </tbody></table></div></section>

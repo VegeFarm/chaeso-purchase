@@ -35,6 +35,30 @@ function suggest(m,unit=''){
 }
 function sameBasis(a,b){return !!a&&unitKey(a.record)===unitKey(b.record)&&unitKey(a.display)===unitKey(b.display)&&a.quantityPerDisplay===b.quantityPerDisplay;}
 
+// The purchase app owns this optional table. Never rewrite an existing
+// inventory unit on read, including when the shared rule is first imported.
+async function sharedUnits(q){
+ if(process.env.SHARED_RULES_ENABLED==='0')return new Map();
+ const exists=local
+  ? (await q("SELECT name FROM sqlite_master WHERE type='table' AND name='purchase_shared_units'")).length
+  : (await q("SELECT to_regclass('public.purchase_shared_units') IS NOT NULL AS ready"))[0].ready;
+ if(!exists)return new Map();
+ return new Map((await q('SELECT material_id,config FROM purchase_shared_units ORDER BY material_id'))
+   .map(row=>[row.material_id,JSON.parse(row.config)]));
+}
+function sharedSuggestion(m,config){
+ if(!m.unit||!config||config.divisor==null)return null;
+ const unit=unitKey(config.unit)==='BOX'?'BOX':text(config.unit);
+ const divisor=number(config.divisor,true);
+ requireThat(unitKey(unit)!==unitKey(m.unit)||divisor===1,m.name+' 상품 환산관리에서 같은 단위의 환산수량을 확인하세요.');
+ const box=unit==='BOX'?1:config.box==null?null:number(config.box,true);
+ return {unit,divisor,factor:1/divisor,box};
+}
+function pendingUnit(m,x){
+ const s=m?.shared;
+ return s&&(unitKey(s.unit)!==unitKey(x.unit)||s.divisor!==quantityPerStock(x))?s:null;
+}
+const unitNotice=name=>name+' · 재고 상품관리에서 새 재고 기준을 적용하세요. 당일 거래가 있으면 마감 후 다음 작업일 첫 거래 전에 변경할 수 있습니다.';
 const blank=()=>({date:start,serial:0,revision:0,orders:{},adjustments:[],openings:{},journal:[],setup:[],active:false});
 async function load(q){
  const raw=(await q('SELECT body FROM cf_inventory_head WHERE id=1'))[0];
@@ -49,6 +73,7 @@ async function load(q){
   }
   await q('UPDATE cf_inventory_head SET body=$1 WHERE id=1',[JSON.stringify(head)]);
  }
+ const shared=await sharedUnits(q);
  const sizes=new Map();
  for(const r of await q("SELECT material_id,unit,multiplier FROM purchase_rules WHERE active=TRUE")){
   if(unitKey(r.unit)!=='BOX'||!(Number(r.multiplier)>0))continue;
@@ -56,7 +81,8 @@ async function load(q){
   sizes.get(r.material_id).add(Number(r.multiplier));
  }
  for(const m of materials){
-  m.purchaseBasis=purchaseBasis(m);m.suggestion=suggest(m);
+  m.purchaseBasis=purchaseBasis(m);m.shared=sharedSuggestion(m,shared.get(m.id));
+  m.suggestion=m.shared||suggest(m);
   const values=sizes.get(m.id)||new Set(),b=m.purchaseBasis;
   if(unitKey(b.record)==='BOX')values.add(1);
   else if(unitKey(b.display)==='BOX'&&b.quantityPerDisplay)values.add(b.quantityPerDisplay);
@@ -78,11 +104,13 @@ async function load(q){
  const pending=await q(`SELECT l.id,l.original FROM purchase_lines l JOIN purchase_slips s ON s.id=l.slip_id
  WHERE s.day=$1 AND s.cancelled=FALSE AND s.legacy=FALSE AND l.quantity>=0 AND l.amount>0
  AND l.status NOT IN ('입력완료','미사용제외','음수제외') ORDER BY l.id`,[head.date]);
- const blockers=[],items=[],receiptLinks={},mappingNotices=[];
+ const blockers=[],items=[],receiptLinks={},mappingNotices=[],unitChanges={};
  for(const x of inputs){
   const m=materials.find(m=>m.id===x.id);
   if(!m||m.unit!==x.record)blockers.push(x.name+' 원물 또는 기록단위 변경 확인');
   if(m&&x.purchaseBasis&&!sameBasis(x.purchaseBasis,m.purchaseBasis))mappingNotices.push(x.name);
+  const change=pendingUnit(m,x);
+  if(change)unitChanges[x.id]=change;
   items.push({id:x.id,name:x.name,excel:x.name,unit:x.unit,boxFactor:x.box,linked:true,waves:[0,0,0]});
   receiptLinks[x.id]={raw_material_id:x.id,stock_unit:x.unit,record_unit:x.record,factor:x.factor,divisor:x.divisor,display_unit:m?.display_unit,display_factor:m?.display_factor??1};
  }
@@ -91,8 +119,8 @@ async function load(q){
  for(const r of current)if(ids.includes(r.raw_material_id)&&(!r.line_id||r.legacy||!r.quantity))blockers.push('입고 확인 필요 · 매입기록 #'+r.record_id);
  if(pending.length)blockers.push('매입 미처리 '+pending.length+'건 · '+pending.slice(0,6).map(x=>x.original).join(', '));
  const sheet=await q('SELECT id,attempts,problem FROM cf_inventory_outbox ORDER BY id');
- const version=hash([head.revision,materials,purchaseRecords,pending]);
- const data={...head,version,materials,purchaseRecords,receiptLinks,items,dates,blockers,mappingNotices,outside,sheet,seed,now:today()};
+ const version=hash([head.revision,materials,purchaseRecords,pending,[...shared]]);
+ const data={...head,version,materials,unitChanges,purchaseRecords,receiptLinks,items,dates,blockers,mappingNotices,outside,sheet,seed,now:today()};
  data.past=Object.fromEntries(dates.map(x=>[x.fromDate,dayHash(purchaseRecords.filter(r=>Object.hasOwn(x.totals,r.raw_material_id)),x.fromDate)]));
  data.drift=dates.filter(x=>data.past[x.fromDate]!==head.accepted?.[x.fromDate]).map(x=>x.fromDate);
  data.autoEnabled=process.env.INVENTORY_AUTO_CLOSE!=='0';
@@ -193,6 +221,7 @@ async function addItem(q,head,d,c,a){
  // No order, adjustment, archived inventory, or sheet queue is altered here.
 }
 function masterSuggestion(m){
+ if(m.shared)return m.shared;
  const b=m.purchaseBasis;
  if(!b.record)return null;
  const weight=unitKey(b.display)==='KG'&&['100G','G'].includes(unitKey(b.record));
@@ -203,7 +232,7 @@ function masterSuggestion(m){
  return {unit,divisor,factor:1/divisor,box:box>0&&box<=10000000&&Number(box.toFixed(8))===box?box:null};
 }
 function masterState(d){
- return {date:d.date,active:d.active,version:d.version,seed:d.seed,setup:d.setup.length?d.setup.map(x=>x.id?{...x,quantityPerStockUI:quantityPerStock(x)}:x):d.seed.map(x=>({name:x.name,skip:true})),materials:d.materials.map(m=>({...m,suggestion:masterSuggestion(m)})),mappingNotices:d.mappingNotices,blockers:d.blockers};
+ return {date:d.date,active:d.active,version:d.version,seed:d.seed,setup:d.setup.length?d.setup.map(x=>x.id?{...x,quantityPerStockUI:quantityPerStock(x),unitChange:pendingUnit(d.materials.find(m=>m.id===x.id),x)}:x):d.seed.map(x=>({name:x.name,skip:true})),materials:d.materials.map(m=>({...m,suggestion:masterSuggestion(m)})),mappingNotices:d.mappingNotices,blockers:d.blockers};
 }
 function masterDraft(head){
  if(!head.setup.length)head.setup=seed.map(x=>({name:x.name,skip:true}));
@@ -231,7 +260,7 @@ async function masterSave(q,head,d,c,a){
   const aliases=new Set(head.setup.filter(y=>y.id&&y.id!==id).map(y=>key(y.alias)));
   const next=mappingRow({...x,name:prior.name},d,new Set(),aliases,prior);
   if(next.unit!==prior.unit||next.factor!==prior.factor||next.divisor!==prior.divisor){
-   requireThat(!touched&&!received,'단위 변경은 당일 입고·수정·주문 등록 전에 가능합니다.');
+   requireThat(!touched&&!received,'단위 변경은 당일 입고·수정·주문 등록 전에 가능합니다. 미리 등록한 입고도 포함되며, 마감 후 거래가 없는 작업일에 다시 시도하세요.');
    const ratio=next.factor/prior.factor;
    for(const lot of head.openings[id]||[]){
     const qty=Number((lot.qty*ratio).toFixed(8));
@@ -270,6 +299,20 @@ async function masterSave(q,head,d,c,a){
  if(target)head.setup=head.setup.map(y=>y===target?saved:y);
  else head.setup.push(saved);
 }
+// Only an explicit, version-checked operator action may change an existing
+// receipt mapping. masterSave reprices opening lots and protects active days.
+async function applySharedUnit(q,head,d,c,id){
+ const m=d.materials.find(m=>m.id===id),prior=head.setup.find(x=>x.id===id);
+ requireThat(Number.isSafeInteger(id)&&m&&prior&&prior.record===m.unit,'연결 원물과 기록단위를 확인하세요.');
+ const next=pendingUnit(m,prior);
+ requireThat(next,'적용할 새 재고 기준이 없습니다. 새로고침하세요.');
+ const disabled=!!prior.disabled;
+ const item={id,name:prior.name,alias:prior.alias,unit:next.unit,quantityPerStock:next.divisor,
+             box:next.box,auto:true,opening:prior.initialQty||0};
+ if(!head.active&&item.opening)item.opening=number(Number((item.opening*next.factor/prior.factor).toFixed(8)));
+ await masterSave(q,head,d,c,{manage:true,item});
+ if(disabled)head.setup.find(x=>x.id===id).disabled=true;
+}
 function masterSuggest(head,d){
  requireThat(!head.active,'재고 시작 전만 일괄 연결할 수 있습니다.');
  masterDraft(head);
@@ -298,7 +341,9 @@ function masterActivate(head,d){
  head.active=true;
 }
 function stock(d,c){
- return {date:d.date,active:d.active,version:d.version,blockers:d.blockers,sources:d.journal.filter(b=>!b.undone&&b.source).map(b=>b.source),sheet:d.sheet,rows:d.items.map(p=>({name:p.name,alias:d.setup.find(x=>x.id===p.id).alias,unit:p.unit,opening:c.opening(p),incoming:c.incoming(p),waves:c.waves(p),remaining:c.remaining(p),ordered:c.ordered(p)}))}
+ const waiting=d.items.filter(p=>d.unitChanges[p.id]).map(p=>p.name);
+ const blockers=waiting.length?[...d.blockers,unitNotice(waiting.join(', '))]:d.blockers;
+ return {date:d.date,active:d.active,version:d.version,blockers,sources:d.journal.filter(b=>!b.undone&&b.source).map(b=>b.source),sheet:d.sheet,rows:d.items.map(p=>({name:p.name,alias:d.setup.find(x=>x.id===p.id).alias,unit:p.unit,opening:c.opening(p),incoming:c.incoming(p),waves:c.waves(p),remaining:c.remaining(p),ordered:c.ordered(p)}))}
 }
 function register(head,d,c,a){
  requireThat([0,1,2].includes(a.w)&&typeof a.add==='boolean'&&Array.isArray(a.lines)&&a.lines.length>0,'차수와 품목을 확인하세요.');
@@ -309,6 +354,7 @@ function register(head,d,c,a){
   const orderName=text(line.name);
   const x=d.setup.find(x=>x.id&&!x.disabled&&key(x.alias)===key(orderName));
   if(!x){ignored.push(line.name);continue}
+  requireThat(!d.unitChanges[x.id],unitNotice(x.name));
   requireThat(!values.has(x.id)&&c.priceUnitKey(line.unit)===c.priceUnitKey(x.unit),x.name+' 중복 또는 stock 단위 불일치 ('+line.unit+' / '+x.unit+')');
   values.set(x.id,number(line.qty));
  }
@@ -316,6 +362,7 @@ function register(head,d,c,a){
  const lines=[];
  for(const p of d.items){
   if(a.add&&!values.has(p.id))continue;
+  if(d.unitChanges[p.id]&&c.waves(p)[a.w]!==0)requireThat(false,unitNotice(p.name));
   const v=[...c.waves(p)],from=v[a.w],to=c.sumQuantity([a.add?from:0,values.get(p.id)||0]);
   lines.push({id:p.id,w:a.w,from,to});v[a.w]=to;head.orders[p.id]=v;
  }
@@ -394,15 +441,16 @@ async function handle(kind,a={},role='admin'){
   }
   if(kind==='stock')return stock(d,c);
   if(kind==='masterState')return masterState(d);
-  requireThat(['setup','masterSave','masterSuggest','masterActivate','masterToggle','register','reset','undo','close','edit','retry','ack'].includes(kind),'작업 확인 필요');
+  requireThat(['setup','masterSave','masterSuggest','masterActivate','masterToggle','masterApplyUnit','register','reset','undo','close','edit','retry','ack'].includes(kind),'작업 확인 필요');
   requireThat(typeof a.requestId==='string'&&/^[a-zA-Z0-9_-]{16,96}$/.test(a.requestId),'요청 번호 확인');
   const digest=hash([kind,a]);
   const dup=(await q('SELECT digest FROM cf_inventory_events WHERE key_id=$1',[a.requestId]))[0];
   if(dup){requireThat(dup.digest===digest,'다른 내용으로 재사용된 등록 번호');return {ok:true,duplicate:true}}
-  requireThat(a.date===head.date&&a.version===d.version,'작업일·전표·재고가 바뀌었습니다. 새로고침 후 확인하세요.');
+  requireThat(typeof a.date==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(a.date)&&a.date===head.date&&a.version===d.version,'작업일·전표·재고가 바뀌었습니다. 새로고침 후 확인하세요.');
   const old=head.date;
   let batch;
-  if(kind==='masterToggle'){
+  if(kind==='masterApplyUnit'){await applySharedUnit(q,head,d,c,a.id);}
+  else if(kind==='masterToggle'){
    const id=a.id;
    requireThat(Number.isSafeInteger(id)&&typeof a.enable==='boolean','재고 대상을 확인하세요.');
    const active=await q('SELECT material_id FROM purchase_rules WHERE active=TRUE AND material_id=$1 LIMIT 1',[id]);
@@ -415,6 +463,7 @@ async function handle(kind,a={},role='admin'){
     await masterSave(q,head,d,c,{item:{id},manage:true,disable:true});
    }else if(prior){
     requireThat(prior.record===material.unit,'원물 기록단위를 확인하세요.');
+    requireThat(!pendingUnit(material,prior),unitNotice(prior.name));
     prior.disabled=false;
    }else{
     const defaults=masterSuggestion(material);

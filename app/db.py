@@ -49,3 +49,7 @@ def init():
         if c.execute(select(lock.c.id)).first() is None:c.execute(insert(lock).values(id=1))
 def serialize(c):
     c.execute(update(lock).where(lock.c.id==1).values(id=1))
+
+# One common rule per material, regardless of the supplier's label.
+shared_units=table('shared_units',Column('material_id',ForeignKey(materials.c.id),primary_key=True),
+                   Column('config',Text,nullable=False))
