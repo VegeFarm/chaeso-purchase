@@ -96,6 +96,7 @@ def health():
 
 @app.get('/inventory/{view}',dependencies=[Depends(auth)])
 def inventory_view(req:Request,view:str):
+    if inv.ENABLED and view=='products':return inventory_products(req)
     if not inv.ENABLED or view not in ('today','flow'):raise HTTPException(404)
     return page(req,'inventory_today' if view=='today' else 'inventory_flow',inventory_hash='overview' if view=='today' else 'detail')
 
@@ -135,7 +136,7 @@ async def inventory_forward(req:Request,operation:str,stock=False):
 
 @app.api_route('/inventory/api/{operation}',methods=['GET','POST'],dependencies=[Depends(auth)])
 async def inventory_api(req:Request,operation:str):
-    if operation not in ('state','archive','edit','reset','reorder','close','undo','retry','ack'):raise HTTPException(404)
+    if operation not in ('state','archive','edit','reset','close','undo','retry','ack'):raise HTTPException(404)
     return await inventory_forward(req,operation)
 
 @app.get('/api/stock')
@@ -268,51 +269,32 @@ def materials_page(req:Request,edit:int=0,inventory_edit:int=0,seed_name:str='')
     with engine.connect() as c:
         ms=get_materials(c)
         locked=set(c.execute(select(records.c.material_id).union(select(rules.c.material_id))).scalars())
-    edit=edit or inventory_edit
-    kw={}
-    if inv.ENABLED:
-        try:
-            state=inv.master_state()
-            links={x['id']:x for x in state['setup'] if x.get('id')}
-            raw={m['id']:m for m in state['materials']}
-            pending=[x for x in state['setup'] if not x.get('id')]
-            seeds={x['name']:x for x in state['seed']}
-            selected=links.get(edit)
-            material=raw.get(edit)
-            default_name=selected['name'] if selected else (seed_name if any(x['name']==seed_name for x in pending) else next((x['name'] for x in pending if material and x['name']==material['name']),''))
-            kw=dict(inventory=state,inventory_links=links,inventory_raw=raw,inventory_pending=pending,inventory_seeds=seeds,inventory_focus=material,inventory_link=selected,inventory_default_name=default_name)
-        except inv.InventoryUnavailable as exc:
-            kw=dict(inventory_error=str(exc))
-    return page(req,'materials',ms=ms,locked=locked,edit=edit,focus=next((m for m in ms if m['id']==edit),None),**kw)
+    return page(req,'materials',ms=ms,locked=locked,edit=edit,focus=next((m for m in ms if m['id']==edit),None))
 
-@app.post('/materials/inventory',dependencies=[Depends(auth),Depends(csrf)])
-def inventory_material_save(req:Request,version:str=Form(...),work_date:str=Form(...),material_id:int=Form(...),
-                            seed_name:str=Form(''),stock_name:str=Form(''),stock_unit:str=Form(''),
-                            quantity_per_stock:str=Form(''),box:str=Form(''),opening:str=Form(''),
-                            action:str=Form('save')):
-    if not inv.ENABLED:raise HTTPException(404)
+def inventory_products(req:Request,notice=''):
     try:
         state=inv.master_state()
-        material=next((m for m in state['materials'] if m['id']==material_id),None)
-        if not material:raise ValueError('원물이 없습니다.')
-        if action not in ('save','disable','manage','hide'):raise ValueError('지원하지 않는 작업')
-        inv.master_write('masterSave',{'version':version,'date':work_date,'requestId':str(uuid4()),
-            'manage':action in ('manage','hide'),'disable':action in ('disable','hide'),'item':{'id':material_id,'name':seed_name or material['name'],
-            'alias':stock_name,'unit':stock_unit,'quantityPerStock':quantity_per_stock,'box':box,'opening':opening}})
-        return go('/materials#inventory-management')
-    except (ValueError,inv.InventoryUnavailable) as e:
-        return page(req,'error',message=str(e))
+        with engine.connect() as c:
+            query=select(rules,materials.c.unit.label('base')).join(materials).where(rules.c.active==True)
+            rows=sorted(c.execute(query).mappings().all(),key=lambda r:(korean_key(r['original']),r['id']))
+        selected={x['id']:x['name'] for x in state['setup'] if x.get('id') and not x.get('disabled')}
+        available={r['material_id'] for r in rows}
+        missing=sorted(name for mid,name in selected.items() if mid not in available)
+        return page(req,'inventory_products',rs=rows,selected_ids=selected,inventory=state,missing_rules=missing,notice=notice)
+    except inv.InventoryUnavailable as exc:
+        return page(req,'error',message=str(exc))
 
-@app.post('/materials/inventory/start',dependencies=[Depends(auth),Depends(csrf)])
-def inventory_material_start(req:Request,version:str=Form(...),work_date:str=Form(...),operation:str=Form(...),confirm:str=Form('')):
+@app.post('/inventory/products',dependencies=[Depends(auth),Depends(csrf)])
+def inventory_product_switch(req:Request,version:str=Form(...),work_date:str=Form(...),
+                             material_id:int=Form(0),action:str=Form(...)):
     if not inv.ENABLED:raise HTTPException(404)
+    if action not in ('enable','disable','start'):raise HTTPException(400)
     try:
-        if (operation=='masterActivate' and confirm!='yes') or operation not in ('masterSuggest','masterActivate'):
-            raise ValueError('기초재고 및 단위를 확인해 주세요.')
-        inv.master_write(operation,{'version':version,'date':work_date,'requestId':str(uuid4())})
-        return go('/inventory/today' if operation=='masterActivate' else '/materials#inventory-management')
-    except (ValueError,inv.InventoryUnavailable) as e:
-        return page(req,'error',message=str(e))
+        inv.master_write('masterActivate' if action=='start' else 'masterToggle',
+            {'version':version,'date':work_date,'requestId':str(uuid4()),'id':material_id,'enable':action=='enable'})
+        return go('/inventory/today' if action=='start' else '/inventory/products')
+    except (ValueError,inv.InventoryUnavailable) as exc:
+        return inventory_products(req,notice=str(exc))
 
 @app.post('/materials',dependencies=[Depends(auth),Depends(csrf)])
 def material_add(req:Request,material_name:str=Form(...),base_unit:str=Form(''),display_unit:str=Form(''),display_factor:str=Form('')):
@@ -321,7 +303,7 @@ def material_add(req:Request,material_name:str=Form(...),base_unit:str=Form(''),
             serialize(c)
             if lookup(c,material_name):raise ValueError('이미 등록된 원물 또는 과거 이름입니다.')
             i=add_material(c,material_name,base_unit,display_unit,display_factor);log(c,'원물 생성',{'code':code(i),'name':material_name})
-        return go(f'/materials?edit={i}' if inv.ENABLED else '/materials')
+        return go('/materials')
     except Exception as e:return err(req,e)
 @app.post('/materials/{i}',dependencies=[Depends(auth),Depends(csrf)])
 def material_edit(req:Request,i:int,material_name:str=Form(...),base_unit:str=Form(''),display_unit:str=Form(''),display_factor:str=Form('')):
@@ -339,7 +321,7 @@ def material_edit(req:Request,i:int,material_name:str=Form(...),base_unit:str=Fo
             if old and old!=base_unit.strip() and (c.execute(select(records.c.id).where(records.c.material_id==i).limit(1)).first() or c.execute(select(rules.c.id).where(rules.c.material_id==i).limit(1)).first()):
                 raise ValueError('매입기록이나 환산규칙이 있는 원물은 기록단위를 바꿀 수 없습니다.')
             rename(c,i,material_name,base_unit,display_unit,display_factor)
-        return go(f'/materials?edit={i}' if inv.ENABLED else '/materials')
+        return go('/materials')
     except Exception as e:return err(req,e)
 @app.get('/rules',dependencies=[Depends(auth)])
 def rule_page(req:Request,original:str='',source_unit:str='',mid:int=0,repair:int=0):

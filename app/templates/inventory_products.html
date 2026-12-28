@@ -1,0 +1,34 @@
+{% macro register_fields() %}{{token()}}
+<input type="hidden" name="version" value="{{inventory.version}}">
+<input type="hidden" name="work_date" value="{{inventory.date}}">
+{% endmacro %}
+<style>
+#inventory-products .product-switch{display:inline-flex;align-items:center;gap:8px;justify-content:center;min-width:98px;background:#fff;border:1px solid #d7dedb;color:#65746c;border-radius:8px;font-size:14px;padding:7px 12px}
+#inventory-products .product-switch[aria-checked=true]{color:#176349;background:#edf8f1;border-color:#c8e3d4}
+#inventory-products .product-switch i{width:16px;height:16px;border:1px solid #b1bdb5;border-radius:4px;display:grid;place-items:center;font-style:normal;line-height:1}
+#inventory-products [aria-checked=true] i{background:#196548;color:white;border-color:#196548}
+#inventory-products .product-switch:hover{border-color:#176349}
+#inventory-products .product-switch:focus-visible{outline:3px solid #89bca6}
+#inventory-products :is(td,th):last-child{text-align:center}
+#inventory-products form{margin:0}
+#inventory-products .settings-table-scroll{max-height:65vh;overflow:auto}
+#inventory-products th{position:sticky;top:0;background:#f1f4f2}
+</style>
+<div class="vhead"><div><h1>재고 상품관리</h1><p class="muted">사용 중인 상품 연결·환산규칙만 표시합니다. 같은 원물에 연결된 상품은 함께 선택되며 재고는 한 번만 계산합니다.</p></div>
+{% if not inventory.active %}<form method="post" action="/inventory/products">{{register_fields()}}<button name="action" value="start" {% if not selected_ids %}disabled{% endif %}>재고 시작</button></form>{% endif %}</div>
+{% if notice %}<section role="alert" class="warntext">{{notice}}</section>{% endif %}
+{% if missing_rules %}<p class="warntext">사용 중인 규칙이 없는 기존 재고는 그대로 유지됩니다. 상품 연결·환산규칙을 확인하세요. {{missing_rules|join(', ')}}</p>{% endif %}
+<section id="inventory-products" class="settings-list" data-table-search>
+<input class="searchbox" data-row-search type="search" placeholder="상품명 검색" aria-label="상품명 검색">
+<p class="muted">체크하면 바로 저장합니다. 기초재고와 당일 거래가 없는 품목만 해제할 수 있습니다.</p>
+{% if not inventory.active %}<p>재고 시작 시 기존 시트의 12.28 잔량을 적용합니다. 음수와 신규 상품은 0으로 시작합니다.</p>{% endif %}
+<p data-row-status hidden>검색 결과가 없습니다.</p>
+<div class="settings-table-scroll"><table><thead><tr><th>상품명</th><th>원본단위</th><th>환산수량</th><th>재고관리</th></tr></thead>
+<tbody>{% for r in rs %}{% set checked=r.material_id in selected_ids %}
+<tr data-search-row="{{r.original}}"><td><b>{{r.original}}</b></td><td>{{r.unit or '제한 없음'}}</td><td>{{r.multiplier|num}}{% if r.base and normalize_unit(r.base)!=normalize_unit(r.unit) %}({{r.base}}){% endif %}</td>
+<td><form method="post" action="/inventory/products">{{register_fields()}}
+<input type="hidden" name="material_id" value="{{r.material_id}}">
+<button class="product-switch" role="checkbox" aria-label="{{r.original}} 재고관리" aria-checked="{{'true' if checked else 'false'}}" name="action" value="{{'disable' if checked else 'enable'}}"><i aria-hidden="true">{{'✓' if checked else ''}}</i>{{'사용' if checked else '미사용'}}</button></form></td></tr>
+{% else %}<tr><td colspan="4">사용 중인 상품 연결·환산규칙이 없습니다.</td></tr>{% endfor %}
+</tbody></table></div></section>
+<script src="/static/inventory-products.js" defer></script>

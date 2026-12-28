@@ -435,9 +435,8 @@ test('선택 차수 초기화·전체 초기화 및 역순 복구',async()=>{
  await post('undo',{id:all.batch});await post('undo',{id:one.batch});
  assert.deepEqual((await handle('stock')).rows,before.rows);
 });
-test('순서 저장 및 재고 단위 변경과 재고 금액 보존',async()=>{
- const d=await state(),ids=d.items.map(p=>p.id).reverse();
- await post('reorder',{ids});assert.deepEqual((await state()).displayOrder,ids);
+test('재고 단위 변경과 재고 금액 보존',async()=>{
+ const d=await state();
  const before=create(d,true).netPosition(d.items.find(p=>p.id===2002));
  await post('masterSave',{manage:true,item:{id:2002,alias:'바질테스트',unit:'100g',quantityPerStock:0.1}});
  const next=await state(),p=next.items.find(p=>p.id===2002);
@@ -477,4 +476,24 @@ test('그래프 주문량 수치 표기와 눈금 범위',()=>{
  const {quantityLimit,amount}=ctx.window.InventoryTrend;
  for(const [v,n] of [[20.28571429,25],[13.678,15],[5,5],[2.125,2.5],[0.356,0.4]])assert.equal(quantityLimit(v),n);
  assert.equal(amount(20.28571429),'20.29');
+});
+test('사용 규칙만 등록 · 같은 원물 중복 방지 · 해제와 복원',async()=>{
+ db.exec("INSERT INTO purchase_materials VALUES(3101,'신선채소','kg',NULL,NULL),(3102,'제외품','kg',NULL,NULL); INSERT INTO purchase_rules VALUES(3101,'BOX',2,TRUE),(3101,'kg',1,TRUE),(3102,'kg',1,FALSE)");
+ const toggle=(id,enable)=>post('masterToggle',{id,enable});
+ await assert.rejects(toggle(3102,true),/사용 중인/);
+ await toggle(3101,true);
+ await assert.rejects(toggle(3101,true),/이미 변경/);
+ const active=()=>state().then(d=>d.items.filter(p=>p.id===3101).length);
+ assert.equal(await active(),1);
+ await toggle(3101,false);assert.equal(await active(),0);
+ await toggle(3101,true);assert.equal(await active(),1);
+});
+test('부족 목록 가나다순 · 단위 없이 소수 두 자리 · 기존 순서 무시',async()=>{
+ const d=await state();d.displayOrder=[3101,2002];
+ for(const p of d.items)d.orders[p.id]=[0,0,0];
+ const c=create(d,true);
+ for(const [id,n] of [[3101,1.235],[2002,3]])d.orders[id]=[c.opening(d.items.find(x=>x.id===id))+n,0,0];
+ assert.equal(c.shortageText(),'바질 - 3\n신선채소 - 1.24');
+ const html=screen(d,'overview');assert.doesNotMatch(html,/품목 순서/);
+ assert.match(html,/부족상품 보기/);
 });

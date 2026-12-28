@@ -394,7 +394,7 @@ async function handle(kind,a={},role='admin'){
   }
   if(kind==='stock')return stock(d,c);
   if(kind==='masterState')return masterState(d);
-  requireThat(['setup','masterSave','masterSuggest','masterActivate','register','reset','reorder','undo','close','edit','retry','ack'].includes(kind),'작업 확인 필요');
+  requireThat(['setup','masterSave','masterSuggest','masterActivate','masterToggle','register','reset','undo','close','edit','retry','ack'].includes(kind),'작업 확인 필요');
   requireThat(typeof a.requestId==='string'&&/^[a-zA-Z0-9_-]{16,96}$/.test(a.requestId),'요청 번호 확인');
   const digest=hash([kind,a]);
   const dup=(await q('SELECT digest FROM cf_inventory_events WHERE key_id=$1',[a.requestId]))[0];
@@ -402,7 +402,28 @@ async function handle(kind,a={},role='admin'){
   requireThat(a.date===head.date&&a.version===d.version,'작업일·전표·재고가 바뀌었습니다. 새로고침 후 확인하세요.');
   const old=head.date;
   let batch;
-  if(kind==='masterSave'){await masterSave(q,head,d,c,a);}
+  if(kind==='masterToggle'){
+   const id=a.id;
+   requireThat(Number.isSafeInteger(id)&&typeof a.enable==='boolean','재고 대상을 확인하세요.');
+   const active=await q('SELECT material_id FROM purchase_rules WHERE active=TRUE AND material_id=$1 LIMIT 1',[id]);
+   requireThat(active.length,'사용 중인 환산규칙이 없습니다. 새로고침하세요.');
+   const prior=head.setup.find(x=>x.id===id);
+   const material=d.materials.find(x=>x.id===id);
+   requireThat(material,'연결 원물을 확인하세요.');
+   requireThat(Boolean(prior&&!prior.disabled)!==a.enable,'이미 변경되었습니다. 새로고침하세요.');
+   if(!a.enable){
+    await masterSave(q,head,d,c,{item:{id},manage:true,disable:true});
+   }else if(prior){
+    requireThat(prior.record===material.unit,'원물 기록단위를 확인하세요.');
+    prior.disabled=false;
+   }else{
+    const defaults=masterSuggestion(material);
+    requireThat(defaults,'원물의 기록단위와 표시단위 환산을 확인하세요.');
+    await masterSave(q,head,d,c,{item:{id,name:material.name,alias:material.name,unit:defaults.unit,
+     quantityPerStock:defaults.divisor,box:defaults.box,opening:0}});
+   }
+  }
+  else if(kind==='masterSave'){await masterSave(q,head,d,c,a);}
   else if(kind==='masterSuggest'){masterSuggest(head,d);}
   else if(kind==='masterActivate'){masterActivate(head,d);}
   else if(kind==='setup'){
@@ -417,11 +438,6 @@ async function handle(kind,a={},role='admin'){
    requireThat(d.drift.length,'변경 없음');head.accepted=d.past;
   }else{
    requireThat(head.active,'품목 설정 후 시작하세요.');
-   if(kind==='reorder'){
-    const ids=a.ids;
-    requireThat(Array.isArray(ids)&&ids.length===d.items.length&&new Set(ids).size===ids.length&&d.items.every(p=>ids.includes(p.id)),'품목 순서를 확인하세요.');
-    head.displayOrder=ids;
-   }
    if(kind==='reset'){
     const labels={opening:'재고',incoming:'입고',wave0:'1차',wave1:'2차',wave2:'3차'};
     requireThat(Array.isArray(a.fields)&&a.fields.length&&a.fields.every(k=>Object.hasOwn(labels,k))&&a.confirmed===true,'초기화할 열을 확인하세요.');
