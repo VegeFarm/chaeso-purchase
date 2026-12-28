@@ -120,7 +120,17 @@
 {% set cfg=shared_config.get(r.material_id|string) %}
 {% set links=cfg.links|default([]) if cfg else [] %}
 {% set weighted=cfg and cfg.grams and cfg.unit!='kg' %}
-<td>{% if cfg %}{{cfg.unit}}{% if weighted %} · {{weight(cfg.grams)}}{% elif links %} · 1{{links[0].from}} = {{links[0].amount|num}}{{links[0].to}}{% endif %}{% else %}<span class="muted">미설정</span>{% endif %}</td>
+<td{% if cfg %} title="재고 기준 · {{cfg.unit}}"{% endif %}>
+{%- if not cfg %}<span class="muted">미설정</span>
+{%- elif weighted %}{{cfg.unit}} · {{weight(cfg.grams)}}
+{%- elif links %}
+  {%- set first=links[0] %}
+  {%- if cfg.unit == first.from %}<b>1{{first.from}}</b> = {{first.amount|num}}{{first.to}}
+  {%- elif cfg.unit == first.to %}<b>{{first.amount|num}}{{first.to}}</b> = 1{{first.from}}
+  {%- else %}{{cfg.unit}} · 1{{first.from}} = {{first.amount|num}}{{first.to}}
+  {%- endif %}
+{%- else %}{{cfg.unit}}
+{%- endif %}</td>
 <td>{% set more=links if weighted else links[1:] %}
 {% if cfg and (more or cfg.sales) %}
 {% for e in more %}1{{e.from}} = {{e.amount|num}}{{e.to}}{{' · ' if not loop.last or cfg.sales}}{% endfor %}
