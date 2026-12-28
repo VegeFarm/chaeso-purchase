@@ -18,6 +18,8 @@
   };
   const controls = row => [row.querySelector('[data-from]'), row.querySelector('[data-amount]'), row.querySelector('[data-to]')];
   let materialId;
+  let suggestedBox = null;
+  let boxDismissed = false;
   function append(from = '', amount = '', to = '') {
     const row = $('sale-template').content.firstElementChild.cloneNode(true);
     const [source, quantity, target] = controls(row);
@@ -25,6 +27,10 @@
     quantity.value = amount;
     target.value = to;
     row.querySelector('[data-remove]').onclick = () => {
+      if (row === suggestedBox || source.value === '박스' || target.value === '박스') {
+        suggestedBox = null;
+        boxDismissed = true;
+      }
       row.remove();
       if (!rows.childElementCount) append();
       refresh();
@@ -39,6 +45,8 @@
   }
   function load(id) {
     materialId = id;
+    suggestedBox = null;
+    boxDismissed = false;
     const cfg = configs[id] || null;
     form.elements.shared_before.value = JSON.stringify(cfg);
     fields.disabled = !id;
@@ -51,6 +59,53 @@
     for (const link of cfg?.links || []) append(link.from, decimal(Number(link.amount)), link.to);
     for (const [u,g] of Object.entries(cfg?.sales || {})) addWeight(u,g);
     if (!rows.childElementCount) append();
+  }
+  // The supplier's BOX multiplier counts record units, not grams per item.
+  // Only suggest a direct, exactly representable conversion for a known unit.
+  function boxSuggestion(record, weight) {
+    if (!record || record === '박스' || key(form.elements.source_unit.value) !== '박스') return;
+    const input = form.elements.multiplier.value.trim().replaceAll(',', '');
+    if (!/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(input)) return;
+    const factor = Number(input);
+    const size = weight ? Number(weight[1] || 1) * (weight[2].toUpperCase() === 'KG' ? 1000 : 1) : 1;
+    const quantity = factor * size;
+    const rounded = Number(quantity.toFixed(6));
+    if (!(rounded > 0 && rounded <= 1e8) ||
+        Math.abs(rounded - quantity) > quantity * Number.EPSILON * 4) return;
+    if (weight) return rounded >= 1000 ? [decimal(rounded / 1000), 'kg'] : [decimal(rounded), 'g'];
+    if (['개','단','팩','통','봉'].includes(record)) return [decimal(rounded), record];
+  }
+  function syncBox(event, record, weight) {
+    const input = event?.target;
+    if (suggestedBox && input && suggestedBox.contains(input)) {
+      // Typing, even temporarily clearing the amount, gives the user control.
+      suggestedBox = null;
+      boxDismissed = true;
+    }
+    if (![basis, form.elements.multiplier, form.elements.source_unit].includes(input)) return;
+    const suggestion = basis.value === '박스' && !boxDismissed && boxSuggestion(record, weight);
+    if (!suggestion) {
+      if (suggestedBox) {
+        suggestedBox.remove();
+        suggestedBox = null;
+        if (!rows.childElementCount) append();
+      }
+      return;
+    }
+    if (!suggestedBox) {
+      // Keep existing weights, count chains and unfinished manual rows intact.
+      const existing = Array.from(rows.children);
+      const empty = existing.length === 1 && controls(existing[0]).every(el => !el.value);
+      if (!empty && (existing.length >= 11 || existing.some(row => {
+        const [from, amount, to] = controls(row).map(el => el.value.trim());
+        return !from || !amount || !to || from === '박스' || to === '박스';
+      }))) return;
+      suggestedBox = empty ? existing[0] : append().parentElement;
+      if (!empty) rows.prepend(suggestedBox);
+    }
+    const [from, amount, to] = controls(suggestedBox);
+    from.value = '박스';
+    [amount.value, to.value] = suggestion;
   }
   function equivalent(old, next) {
     return old && old.unit === next.unit && (Number(old.grams) || null) === next.grams &&
@@ -118,13 +173,17 @@
     }
     return ratios;
   }
-  function refresh() {
+  function refresh(event) {
     if (material.value !== materialId) load(material.value);
     form.elements.shared_json.value = '';
     basis.setCustomValidity('');
     const purchaseRows = form.closest('.setup').querySelectorAll('[data-result] .pair');
     for (const row of purchaseRows) row.querySelector('[data-stock-count]')?.remove();
     const unit = basis.value;
+    const record = key(material.selectedOptions[0]?.dataset.unit || '');
+    const weight = record.match(/^(\d+(?:\.\d+)?)?(KG|G)$/i);
+    syncBox(event, record, weight);
+    $('box-suggested').hidden = !suggestedBox;
     add.hidden = rows.hidden = !unit;
     preview.hidden = true;
     if (!unit) return;
@@ -133,8 +192,6 @@
       row.querySelector('[data-remove]').disabled = rows.childElementCount === 1 && controls(row).every(el => !el.value);
     }
     add.disabled = rows.childElementCount >= 11 || Array.from(rows.children).some(row => controls(row).some(el => !el.value.trim()));
-    const record = key(material.selectedOptions[0].dataset.unit || '');
-    const weight = record.match(/^(\d+(?:\.\d+)?)?(KG|G)$/i);
     preview.classList.remove('warntext');
     try {
       const {cfg, edges} = read(unit);
