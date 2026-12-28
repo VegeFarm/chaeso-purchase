@@ -7,68 +7,116 @@
   const configs = JSON.parse($('shared-config').textContent);
   const material = form.elements.material_id;
   const basis = $('stock-basis');
-  const stock = $('stock-rule');
-  const sales = $('sales-rows');
+  const rows = $('sales-rows');
   const add = $('add-sale');
   const preview = $('shared-preview');
   const fmt = n => n.toLocaleString('ko-KR', {maximumFractionDigits:8});
-  const mass = g => g >= 1000 ? fmt(g / 1000) + 'kg' : fmt(g) + 'g';
-  const unitKey = value => {
-    const key = value.normalize('NFKC').replace(/\s/g, '').toUpperCase();
-    return ({'BOX':'박스','PACK':'팩','EA':'개','KG':'kg'})[key] || key;
+  const decimal = n => n.toFixed(9).replace(/\.?0+$/, '');
+  const key = value => {
+    const k = value.normalize('NFKC').replace(/\s/g, '').toUpperCase();
+    return ({BOX:'박스', PACK:'팩', EA:'개', KG:'kg'})[k] || k;
   };
-  const input = row => row.querySelector('[data-weight]');
-  const scale = row => row.querySelector('[data-mass]');
-  const unitSelect = row => row.querySelector('[data-unit]');
+  const controls = row => [row.querySelector('[data-from]'), row.querySelector('[data-amount]'), row.querySelector('[data-to]')];
   let materialId;
-  function setWeight(row, grams) {
-    scale(row).value = grams >= 1000 ? 'kg' : 'g';
-    input(row).value = !grams ? '' : Number(grams >= 1000 ? grams / 1000 : grams).toFixed(9).replace(/\.?0+$/, '');
-    input(row).setCustomValidity('');
-  }
-  function readGrams(row) {
-    const field = input(row);
-    const text = field.value.trim();
-    if (!text && !field.required) {
-      field.setCustomValidity('');
-      return null;
-    }
-    // Parse kg as decimal grams to avoid binary multiplication artifacts.
-    const kg = scale(row).value === 'kg';
-    const n = Number(text + (kg ? 'e3' : ''));
-    const digits = (text.split('.')[1] || '').replace(/0+$/, '').length;
-    const ok = /^(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)$/.test(text) &&
-      Number.isFinite(n) && n > 0 && n <= 100000000 && digits <= (kg ? 9 : 6);
-    field.setCustomValidity(ok ? '' : '중량을 양수로 입력하세요. g 기준 소수점 여섯 자리까지 가능합니다.');
-    return ok ? n : null;
-  }
-  function appendSale(unit = '', grams = null) {
+  function append(from = '', amount = '', to = '') {
     const row = $('sale-template').content.firstElementChild.cloneNode(true);
-    unitSelect(row).value = unit;
-    setWeight(row, grams);
+    const [source, quantity, target] = controls(row);
+    source.value = from;
+    quantity.value = amount;
+    target.value = to;
     row.querySelector('[data-remove]').onclick = () => {
       row.remove();
+      if (!rows.childElementCount) append();
       refresh();
-      add.focus();
+      basis.focus();
     };
-    sales.append(row);
-    return row;
+    rows.append(row);
+    return source;
   }
-  function load(selected) {
-    materialId = selected;
-    const cfg = configs[selected] || null;
+  function addWeight(unit, grams) {
+    if (grams >= 1000) append(unit, decimal(grams / 1000), 'kg');
+    else append(unit, decimal(Number(grams)), 'g');
+  }
+  function load(id) {
+    materialId = id;
+    const cfg = configs[id] || null;
     form.elements.shared_before.value = JSON.stringify(cfg);
-    fields.disabled = !selected;
+    fields.disabled = !id;
     basis.options[0].textContent = cfg ? '기존 설정 유지' : '미설정 · 기존 방식 유지';
     basis.value = cfg?.unit || '';
-    setWeight(stock, cfg?.grams);
-    sales.replaceChildren();
-    for (const [u,g] of Object.entries(cfg?.sales || {})) appendSale(u,g);
+    rows.replaceChildren();
+    // Each row is an independent fact. Switching the display unit does not
+    // reverse equations or reinterpret a package's weight as a piece's weight.
+    if (cfg?.unit !== 'kg' && cfg?.grams) addWeight(cfg.unit, cfg.grams);
+    for (const link of cfg?.links || []) append(link.from, decimal(Number(link.amount)), link.to);
+    for (const [u,g] of Object.entries(cfg?.sales || {})) addWeight(u,g);
+    if (!rows.childElementCount) append();
   }
-  function show(lines, invalid = false) {
-    preview.classList.toggle('warntext', invalid);
-    preview.textContent = lines.join('\n');
-    preview.hidden = !lines.length;
+  function equivalent(old, next) {
+    return old && old.unit === next.unit && (Number(old.grams) || null) === next.grams &&
+      Object.keys(old.sales || {}).length === Object.keys(next.sales).length &&
+      Object.entries(next.sales).every(([u,g]) => Number(old.sales?.[u]) === g) &&
+      (old.links || []).length === next.links.length &&
+      next.links.every(({from,to,amount},i) => old.links[i].from === from &&
+        old.links[i].to === to && Number(old.links[i].amount) === amount);
+  }
+  function read(unit) {
+    const cfg = {unit, grams: unit === 'kg' ? 1000 : null, sales:{}, links:[]};
+    const edges = [], pairs = new Set();
+    const reject = (row, message) => {
+      row.classList.add('invalid');
+      throw new Error(message);
+    };
+    for (const row of rows.children) {
+      const [from, text, to] = controls(row).map(el => el.value.trim());
+      if (!from && !text && !to) continue;
+      if (!from || !to || !text) reject(row, '한 줄에 두 단위와 수량을 모두 입력하세요.');
+      if (from === to) reject(row, '서로 다른 두 단위를 선택하세요.');
+      const weight = to === 'g' || to === 'kg';
+      const dest = weight ? 'g' : to;
+      const pair = [from, dest].sort().join('/');
+      if (pairs.has(pair)) reject(row, '같은 단위 조합은 한 번만 입력하세요.');
+      pairs.add(pair);
+      const amount = Number(text + (to === 'kg' ? 'e3' : ''));
+      const digits = (text.split('.')[1] || '').replace(/0+$/, '').length;
+      if (!/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(text) || !(amount > 0 && amount <= 1e8) ||
+          digits > (to === 'kg' ? 9 : 6)) {
+        reject(row, '수량은 양수로 입력하세요. 중량은 g 기준 소수점 여섯 자리까지 가능합니다.');
+      }
+      if (weight) {
+        if (from === unit) cfg.grams = amount;
+        else cfg.sales[from] = amount;
+      } else {
+        if (cfg.links.length === 5) reject(row, '수량끼리 연결하는 환산은 최대 5개까지 가능합니다.');
+        cfg.links.push({from,to,amount});
+      }
+      edges.push({from,to:dest,amount,row});
+    }
+    return {cfg, edges};
+  }
+  // Each ratio is the stock quantity represented by one unit. E.g. when the
+  // target is 개, 1박스 = 150개 gives ratio(박스)=150 and ratio(개)=1.
+  function stockRatios(unit, edges) {
+    const ratios = new Map(unit === 'kg' ? [['g', 0.001]] : [[unit, 1]]);
+    let size;
+    do {
+      size = ratios.size;
+      for (const {from,to,amount,row} of edges) {
+        if (ratios.has(from) && ratios.has(to)) {
+          const expected = ratios.get(to) * amount;
+          if (Math.abs(ratios.get(from) - expected) > expected * 1e-12) {
+            row.classList.add('invalid');
+            throw new Error('환산 결과가 서로 다릅니다. 각 단위의 수량을 확인하세요.');
+          }
+        } else if (ratios.has(from)) ratios.set(to, ratios.get(from) / amount);
+        else if (ratios.has(to)) ratios.set(from, ratios.get(to) * amount);
+      }
+    } while (size !== ratios.size);
+    for (const {from,row} of edges) if (!ratios.has(from)) {
+      row.classList.add('invalid');
+      throw new Error(from + ' 단위가 재고 기준(' + unit + ')과 연결되도록 환산식을 입력하세요.');
+    }
+    return ratios;
   }
   function refresh() {
     if (material.value !== materialId) load(material.value);
@@ -77,87 +125,58 @@
     const purchaseRows = form.closest('.setup').querySelectorAll('[data-result] .pair');
     for (const row of purchaseRows) row.querySelector('[data-stock-count]')?.remove();
     const unit = basis.value;
-    const fixed = !unit || unit === 'kg';
-    input(stock).hidden = input(stock).disabled = fixed;
-    scale(stock).hidden = scale(stock).disabled = fixed;
-    $('additional').hidden = !unit;
-    const rows = Array.from(sales.children);
-    for (const row of rows) for (const el of row.querySelectorAll('input, select')) el.disabled = !unit;
-    if (!unit) return show([]);
-
-    const option = material.selectedOptions[0];
-    const record = unitKey(option.dataset.unit || '');
-    const same = record === unit;
-    input(stock).required = !fixed && (!same || !!rows.length);
-    input(stock).placeholder = input(stock).required ? '중량' : '중량(선택)';
-    const grams = fixed ? 1000 : readGrams(stock);
-    const extra = {};
-    const used = new Set([unit]);
-    const choices = rows.map(unitSelect);
-    let valid = fixed || input(stock).validity.valid;
-    for (const row of rows) {
-      const select = unitSelect(row);
-      const u = select.value;
-      for (const opt of select.options) {
-        opt.disabled = !!opt.value && (opt.value === unit ||
-          choices.some(other => other !== select && other.value === opt.value));
-      }
-      select.setCustomValidity(u && used.has(u) ? '중복된 단위를 바꾸거나 삭제하세요.' : '');
-      const g = readGrams(row);
-      if (!select.validity.valid || !g) valid = false;
-      if (u) {
-        used.add(u);
-        extra[u] = g;
-      }
+    add.hidden = rows.hidden = !unit;
+    preview.hidden = true;
+    if (!unit) return;
+    for (const row of rows.children) {
+      row.classList.remove('invalid');
+      row.querySelector('[data-remove]').disabled = rows.childElementCount === 1 && controls(row).every(el => !el.value);
     }
-    add.disabled = choices.some(el => !el.value) ||
-      Array.from(unitSelect($('sale-template').content).options).every(opt => !opt.value || used.has(opt.value));
-    if (!valid) {
-      const bad = fields.querySelector('input:invalid, select:invalid');
-      return show([bad?.validationMessage || '중량과 판매 단위를 확인하세요.'], true);
-    }
-
-    const cfg = configs[materialId];
-    // Leave existing data untouched when only purchasing details were edited.
-    const changed = !cfg || cfg.unit !== unit || (Number(cfg.grams) || null) !== grams ||
-      Object.keys(cfg.sales || {}).length !== rows.length ||
-      Object.entries(extra).some(([u,g]) => Number(cfg.sales?.[u]) !== g);
-    const summary = ['재고 기준  1' + unit + (grams && unit !== 'kg' ? ' = ' + mass(grams) : '')];
+    add.disabled = rows.childElementCount >= 11 || Array.from(rows.children).some(row => controls(row).some(el => !el.value.trim()));
+    const record = key(material.selectedOptions[0].dataset.unit || '');
     const weight = record.match(/^(\d+(?:\.\d+)?)?(KG|G)$/i);
-    const gPerRecord = weight ? Number(weight[1] || 1) * (weight[2].toUpperCase() === 'KG' ? 1000 : 1) : extra[record];
-    if (!same && !gPerRecord) {
-      const warning = !record ? '원물관리에서 기록단위를 먼저 지정하세요.' :
-        '기록단위(' + record + ')를 추가 환산에 등록하거나 재고 기준과 일치시켜 주세요.';
-      basis.setCustomValidity(warning);
-      return show([warning], true);
+    preview.classList.remove('warntext');
+    try {
+      const {cfg, edges} = read(unit);
+      const ratios = stockRatios(unit, edges);
+      const ratio = weight ? ratios.get('g') * Number(weight[1] || 1) * (weight[2].toUpperCase() === 'KG' ? 1000 : 1) : ratios.get(record);
+      if (!record) throw new Error('원물관리에서 기록단위를 먼저 지정하세요.');
+      if (!ratio) throw new Error('기록단위(' + record + ')와 재고 기준(' + unit + ')을 연결할 수량이나 무게를 입력하세요.');
+      if (!equivalent(configs[materialId], cfg)) form.elements.shared_json.value = JSON.stringify(cfg);
+      // Keep the original receipt examples, including any supplier warnings.
+      const quantity = Number(form.elements.multiplier.value.replaceAll(',', '')) * ratio;
+      purchaseRows.forEach((row,i) => {
+        const cell = document.createElement('b');
+        cell.dataset.stockCount = '';
+        cell.textContent = i === 0 ? '재고 반영' : fmt(quantity * [1,5,10][i-1]) + unit;
+        row.append(cell);
+      });
+      const summary = [];
+      for (const [from,val] of ratios) {
+        if (from === unit || from === 'g') continue;
+        const inverse = 1 / val;
+        if (val < 1 && Math.abs(inverse - Math.round(inverse)) < 1e-9 && edges.some(e => e.from === unit && e.to === from))
+          summary.push('1' + unit + ' = ' + fmt(inverse) + from);
+        else summary.push('1' + from + ' → ' + fmt(val) + unit);
+      }
+      if (!summary.length && cfg.grams && unit !== 'kg') {
+        summary.push('1' + unit + ' = ' + (cfg.grams >= 1000 ? fmt(cfg.grams / 1000) + 'kg' : fmt(cfg.grams) + 'g'));
+      }
+      preview.textContent = summary.join('　·　');
+      preview.hidden = !summary.length;
+    } catch (error) {
+      basis.setCustomValidity(error.message);
+      preview.textContent = error.message;
+      preview.classList.add('warntext');
+      preview.hidden = false;
     }
-    if (changed) form.elements.shared_json.value = JSON.stringify({unit, grams, sales: extra});
-
-    // Extend the existing receipt examples; registration.js still owns their
-    // purchasing amounts, unit labels and the supplier-specific warnings.
-    const qty = Number(form.elements.multiplier.value.replaceAll(',', ''));
-    const count = same ? qty : qty * gPerRecord / grams;
-    purchaseRows.forEach((row,i) => {
-      const cell = document.createElement('b');
-      cell.dataset.stockCount = '';
-      cell.textContent = i === 0 ? '재고 반영' : fmt(count * [1,5,10][i-1]) + unit;
-      row.append(cell);
-    });
-    for (const [u,g] of Object.entries(extra)) {
-      summary.push('1' + u + ' = ' + mass(g) + ' → ' + fmt(g / grams) + unit);
-    }
-    show([summary.join('　·　')]);
   }
-  add.onclick = () => {
-    const row = appendSale();
-    refresh();
-    unitSelect(row).focus();
-  };
-  form.addEventListener('change', refresh);
+  add.onclick = () => { const source = append(); refresh(); source.focus(); };
   form.addEventListener('input', refresh);
-  form.addEventListener('submit', event => {
+  form.addEventListener('change', refresh);
+  form.addEventListener('submit', e => {
     refresh();
-    if (!form.reportValidity()) event.preventDefault();
+    if (!form.reportValidity()) e.preventDefault();
   });
   refresh();
 })();

@@ -38,27 +38,73 @@ function sameBasis(a,b){return !!a&&unitKey(a.record)===unitKey(b.record)&&unitK
 // The purchase app owns this optional table. Never rewrite an existing
 // inventory unit on read, including when the shared rule is first imported.
 async function sharedUnits(q){
- if(process.env.SHARED_RULES_ENABLED==='0')return new Map();
+ if(process.env.SHARED_RULES_ENABLED==='0')return null;
  const exists=local
   ? (await q("SELECT name FROM sqlite_master WHERE type='table' AND name='purchase_shared_units'")).length
   : (await q("SELECT to_regclass('public.purchase_shared_units') IS NOT NULL AS ready"))[0].ready;
- if(!exists)return new Map();
+ if(!exists)return null;
  return new Map((await q('SELECT material_id,config FROM purchase_shared_units ORDER BY material_id'))
    .map(row=>[row.material_id,JSON.parse(row.config)]));
 }
 function sharedSuggestion(m,config){
- if(!m.unit||!config||config.divisor==null)return null;
+ if(!m.unit||!config||(config.divisor==null&&config.factor==null))return null;
  const unit=unitKey(config.unit)==='BOX'?'BOX':text(config.unit);
- const divisor=number(config.divisor,true);
- requireThat(unitKey(unit)!==unitKey(m.unit)||divisor===1,m.name+' 상품 환산관리에서 같은 단위의 환산수량을 확인하세요.');
+ // Use only the exact direction. 150 pieces per box is a multiplier,
+ // whereas 150 pieces recorded per stock box is a divisor.
+ const divisor=config.divisor==null?null:number(config.divisor,true);
+ const factor=divisor?1/divisor:number(config.factor,true);
+ requireThat(unitKey(unit)!==unitKey(m.unit)||factor===1,m.name+' 상품 환산관리에서 같은 단위의 환산수량을 확인하세요.');
  const box=unit==='BOX'?1:config.box==null?null:number(config.box,true);
- return {unit,divisor,factor:1/divisor,box};
+ return {unit,divisor,factor,box};
+}
+const conversionFields=s=>s.divisor!=null?{quantityPerStock:s.divisor}:{factor:s.factor};
+// Compare and rebase in the exact saved direction, never via the rounded
+// reciprocal displayed in the legacy configuration form.
+const scale=100000000n;
+const fixed=n=>BigInt(Number(n).toFixed(8).replace('.',''));
+function stockRatio(old,next){
+ const numerator=(old.divisor?fixed(old.divisor):scale)*(next.divisor?scale:fixed(next.factor));
+ const denominator=(old.divisor?scale:fixed(old.factor))*(next.divisor?fixed(next.divisor):scale);
+ return {numerator,denominator};
+}
+function rebasedQuantity(qty,old,next){
+ const {numerator,denominator}=stockRatio(old,next);
+ const source=fixed(qty);
+ const scaled=(source*numerator+denominator/2n)/denominator;
+ // Recover a whole piece if and only if its inverse rounds back to the
+ // identical stored box quantity (e.g. 1/150 stored as 0.00666667).
+ if(unitKey(next.unit||next.stock_unit)==='EA' && numerator>denominator && numerator<scale*denominator){
+  const whole=(scaled+scale/2n)/scale;
+  if((whole*scale*denominator+numerator/2n)/numerator===source)return Number(whole);
+ }
+ return Number(String(scaled)+'e-8');
+}
+// Keep the ledger in its own day's units. Only the chart needs comparable
+// values across days. An absent conversion on a legacy row is not a 1:1 link.
+function projectChartOrder(row,old,next){
+ if(!next||!Number.isFinite(row.ordered))return;
+ const sameUnit=unitKey(row.unit)===unitKey(next.stock_unit);
+ if(!old||!old.record_unit||!old.stock_unit||unitKey(old.stock_unit)!==unitKey(row.unit)||
+    !Number.isFinite(old.divisor??old.factor)||!((old.divisor??old.factor)>0)){
+  if(!sameUnit)row.chartOrder=null;
+  return;
+ }
+ if(unitKey(old.record_unit)!==unitKey(next.record_unit)||String(old.raw_material_id)!==String(next.raw_material_id)){
+  row.chartOrder=null;
+  return;
+ }
+ if(sameUnit&&old.divisor===next.divisor&&old.factor===next.factor)return;
+ const {numerator,denominator}=stockRatio(old,next);
+ if(!sameUnit||numerator!==denominator)row.chartOrder=rebasedQuantity(row.ordered,old,next);
 }
 function pendingUnit(m,x){
  const s=m?.shared;
- return s&&(unitKey(s.unit)!==unitKey(x.unit)||s.divisor!==quantityPerStock(x))?s:null;
+ if(!s)return null;
+ const {numerator,denominator}=stockRatio(x,s);
+ return unitKey(s.unit)!==unitKey(x.unit)||numerator!==denominator?s:null;
 }
 const unitNotice=name=>name+' · 재고 상품관리에서 새 재고 기준을 적용하세요. 당일 거래가 있으면 마감 후 다음 작업일 첫 거래 전에 변경할 수 있습니다.';
+const missingShared='상품 환산관리에서 재고 단위와 환산 기준을 먼저 설정하세요.';
 const blank=()=>({date:start,serial:0,revision:0,orders:{},adjustments:[],openings:{},journal:[],setup:[],active:false});
 async function load(q){
  const raw=(await q('SELECT body FROM cf_inventory_head WHERE id=1'))[0];
@@ -73,7 +119,7 @@ async function load(q){
   }
   await q('UPDATE cf_inventory_head SET body=$1 WHERE id=1',[JSON.stringify(head)]);
  }
- const shared=await sharedUnits(q);
+ const configured=await sharedUnits(q),sharedRequired=configured!==null,shared=configured||new Map();
  const sizes=new Map();
  for(const r of await q("SELECT material_id,unit,multiplier FROM purchase_rules WHERE active=TRUE")){
   if(unitKey(r.unit)!=='BOX'||!(Number(r.multiplier)>0))continue;
@@ -119,8 +165,8 @@ async function load(q){
  for(const r of current)if(ids.includes(r.raw_material_id)&&(!r.line_id||r.legacy||!r.quantity))blockers.push('입고 확인 필요 · 매입기록 #'+r.record_id);
  if(pending.length)blockers.push('매입 미처리 '+pending.length+'건 · '+pending.slice(0,6).map(x=>x.original).join(', '));
  const sheet=await q('SELECT id,attempts,problem FROM cf_inventory_outbox ORDER BY id');
- const version=hash([head.revision,materials,purchaseRecords,pending,[...shared]]);
- const data={...head,version,materials,unitChanges,purchaseRecords,receiptLinks,items,dates,blockers,mappingNotices,outside,sheet,seed,now:today()};
+ const version=hash([head.revision,materials,purchaseRecords,pending,sharedRequired,[...shared]]);
+ const data={...head,version,materials,sharedRequired,unitChanges,purchaseRecords,receiptLinks,items,dates,blockers,mappingNotices,outside,sheet,seed,now:today()};
  data.past=Object.fromEntries(dates.map(x=>[x.fromDate,dayHash(purchaseRecords.filter(r=>Object.hasOwn(x.totals,r.raw_material_id)),x.fromDate)]));
  data.drift=dates.filter(x=>data.past[x.fromDate]!==head.accepted?.[x.fromDate]).map(x=>x.fromDate);
  data.autoEnabled=process.env.INVENTORY_AUTO_CLOSE!=='0';
@@ -143,10 +189,12 @@ function mappingRow(x,d,used,names,prior=null){
  const name=text(x.name);
  const m=d.materials.find(m=>m.id===Number(x.id));
  requireThat(m&&m.unit&&!used.has(m.id),name+' 원물 단위 또는 중복 확인');used.add(m.id);
+ requireThat(!d.sharedRequired||m.shared||prior?.id===m.id,missingShared);
  const alias=text(x.alias||name);
  requireThat(!names.has(key(alias)),'중복된 stock 이름 '+alias);names.add(key(alias));
  const unit=text(x.unit),box=x.box==null||x.box===''?(unitKey(unit)==='BOX'?1:null):number(x.box,true);
  const common={id:m.id,name,record:text(m.unit),alias,unit,box};
+ const multiplier=m.shared&&m.shared.divisor==null&&unitKey(m.shared.unit)===unitKey(unit)?m.shared.factor:null;
  if(Object.hasOwn(x,'quantityPerStock')){
   const raw=x.quantityPerStock,entered=Number(raw);
   requireThat(['string','number'].includes(typeof raw)&&String(raw).trim()&&Number.isFinite(entered)&&entered>0,'재고단위당 수량을 확인하세요.');
@@ -156,6 +204,8 @@ function mappingRow(x,d,used,names,prior=null){
    if(Object.entries(common).every(([k,v])=>prior[k]===v))return {...prior};
    return {...prior,...common};
   }
+  if(multiplier&&quantityPerStock(m.shared)===entered)
+   return {...common,factor:multiplier,purchaseBasis:m.purchaseBasis};
   const divisor=number(raw,true);
   if(unitKey(unit)===unitKey(m.unit))requireThat(divisor===1,name+' 동일 단위는 재고단위당 수량 1을 사용하세요.');
   return {...common,factor:1/divisor,divisor,quantityPerStock:divisor,purchaseBasis:m.purchaseBasis};
@@ -167,6 +217,8 @@ function mappingRow(x,d,used,names,prior=null){
  const row={id:m.id,name,record:text(m.unit),alias,unit,factor,box};
  // Preserve all previously saved conversion metadata if settings have not changed.
  if(prior&&Object.entries(row).every(([k,v])=>prior[k]===v)&&x.auto!==true)return {...prior};
+ if(multiplier===factor)
+  return {...row,purchaseBasis:m.purchaseBasis};
  const defaults=suggest(m,unit);
  const divisor=defaults&&defaults.factor===factor&&defaults.divisor!==1?defaults.divisor:null;
  return {...row,purchaseBasis:m.purchaseBasis,...(divisor?{divisor}:{})};
@@ -261,14 +313,14 @@ async function masterSave(q,head,d,c,a){
   const next=mappingRow({...x,name:prior.name},d,new Set(),aliases,prior);
   if(next.unit!==prior.unit||next.factor!==prior.factor||next.divisor!==prior.divisor){
    requireThat(!touched&&!received,'단위 변경은 당일 입고·수정·주문 등록 전에 가능합니다. 미리 등록한 입고도 포함되며, 마감 후 거래가 없는 작업일에 다시 시도하세요.');
-   const ratio=next.factor/prior.factor;
    for(const lot of head.openings[id]||[]){
-    const qty=Number((lot.qty*ratio).toFixed(8));
+    const qty=rebasedQuantity(lot.qty,prior,next);
     requireThat(Number.isFinite(qty)&&qty>0,'환산 후 수량을 확인하세요.');
     if(lot.price!=null)lot.price=lot.price*lot.qty/qty;
     lot.qty=qty;
    }
   }
+  if(!next.divisor){delete prior.divisor;delete prior.quantityPerStock}
   Object.assign(prior,next,{disabled:false,purchaseBasis:m.purchaseBasis});
   return;
  }
@@ -307,9 +359,9 @@ async function applySharedUnit(q,head,d,c,id){
  const next=pendingUnit(m,prior);
  requireThat(next,'적용할 새 재고 기준이 없습니다. 새로고침하세요.');
  const disabled=!!prior.disabled;
- const item={id,name:prior.name,alias:prior.alias,unit:next.unit,quantityPerStock:next.divisor,
+ const item={id,name:prior.name,alias:prior.alias,unit:next.unit,...conversionFields(next),
              box:next.box,auto:true,opening:prior.initialQty||0};
- if(!head.active&&item.opening)item.opening=number(Number((item.opening*next.factor/prior.factor).toFixed(8)));
+ if(!head.active&&item.opening)item.opening=number(rebasedQuantity(item.opening,prior,next),true);
  await masterSave(q,head,d,c,{manage:true,item});
  if(disabled)head.setup.find(x=>x.id===id).disabled=true;
 }
@@ -320,10 +372,10 @@ function masterSuggest(head,d){
  const aliases=new Set(head.setup.filter(x=>x.id).map(x=>key(x.alias)));
  head.setup=head.setup.map(x=>{
   if(x.id)return x;
-  const candidates=d.materials.filter(m=>m.name===x.name&&!used.has(m.id)&&masterSuggestion(m)!=null);
+  const candidates=d.materials.filter(m=>m.name===x.name&&!used.has(m.id)&&(!d.sharedRequired||m.shared)&&masterSuggestion(m)!=null);
   if(candidates.length!==1||aliases.has(key(x.name)))return x;
   const m=candidates[0],s=masterSuggestion(m);
-  return mappingRow({name:x.name,id:m.id,alias:x.name,unit:s.unit,quantityPerStock:s.divisor,box:s.box},d,used,aliases);
+  return mappingRow({name:x.name,id:m.id,alias:x.name,unit:s.unit,...conversionFields(s),box:s.box},d,used,aliases);
  });
 }
 function masterActivate(head,d){
@@ -429,12 +481,14 @@ async function handle(kind,a={},role='admin'){
      `SELECT day,j.value AS item FROM cf_inventory_days, json_each(body,'$.rows') j`:
      `SELECT day, json_build_object('id',r->>'id','unit',r->>'unit','opening',r->'opening',
         'incoming',r->'incoming','onhand',r->'onhand','ordered',r->'ordered',
-        'remaining',r->'remaining','adjustment',r->'adjustment')::text AS item
+        'remaining',r->'remaining','adjustment',r->'adjustment','receiptMapping',r->'receiptMapping')::text AS item
         FROM cf_inventory_days CROSS JOIN LATERAL json_array_elements(body::json->'rows') AS entries(r)`);
     const byDay=new Map(d.dates.map(day=>[day.fromDate,day.daily={}]));
     for(const {day,item} of summaries){
-     const {id,unit,opening,incoming,onhand,ordered,remaining,adjustment}=JSON.parse(item);
-     byDay.get(day)[id]={unit,opening,incoming,onhand,ordered,remaining,adjustment};
+     const {id,unit,opening,incoming,onhand,ordered,remaining,adjustment,receiptMapping}=JSON.parse(item);
+     const row={unit,opening,incoming,onhand,ordered,remaining,adjustment};
+     projectChartOrder(row,receiptMapping,d.receiptLinks[id]);
+     byDay.get(day)[id]=row;
     }
    }
    return d;
@@ -459,6 +513,7 @@ async function handle(kind,a={},role='admin'){
    const material=d.materials.find(x=>x.id===id);
    requireThat(material,'연결 원물을 확인하세요.');
    requireThat(Boolean(prior&&!prior.disabled)!==a.enable,'이미 변경되었습니다. 새로고침하세요.');
+   requireThat(!a.enable||!d.sharedRequired||material.shared,missingShared);
    if(!a.enable){
     await masterSave(q,head,d,c,{item:{id},manage:true,disable:true});
    }else if(prior){
@@ -469,7 +524,7 @@ async function handle(kind,a={},role='admin'){
     const defaults=masterSuggestion(material);
     requireThat(defaults,'원물의 기록단위와 표시단위 환산을 확인하세요.');
     await masterSave(q,head,d,c,{item:{id,name:material.name,alias:material.name,unit:defaults.unit,
-     quantityPerStock:defaults.divisor,box:defaults.box,opening:0}});
+     ...conversionFields(defaults),box:defaults.box,opening:0}});
    }
   }
   else if(kind==='masterSave'){await masterSave(q,head,d,c,a);}

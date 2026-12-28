@@ -526,6 +526,9 @@ test('상품 환산관리와 재고 연동 · 기존 재고 보호',async t=>{
  set(5,'개',null,1,30);set(6,'팩',500,null,null);set(7,'kg',1000,10,null);
  await t.test('신규 등록 · 4.5kg 9팩, 고수 실입고 5단, 통로메인 2박스, 100g·개 단위 보존',async()=>{
   assert.equal((await handle('masterState')).materials.find(m=>m.id===6).suggestion.unit,'kg');
+  await assert.rejects(toggle(4),/상품 환산관리/);
+  await assert.rejects(toggle(6),/상품 환산관리/);
+  set(4,'kg',1000,1,2);set(6,'kg',1000,1,null);
   for(const id of [1,2,3,4,5,6,7])await toggle(id);
   await post('masterActivate',{});
   assert.equal((await row('방울토마토')).incoming,9);assert.equal((await pos(1)).average,3000);
@@ -598,5 +601,96 @@ test('상품 환산관리와 재고 연동 · 기존 재고 보호',async t=>{
   await change(6);
   assert.equal((await getLink(6)).disabled,true);assert.equal(await row('단위대기'),undefined);
   await toggle(6);assert.equal((await row('단위대기')).unit,'팩');
+ });
+});
+test('박스와 낱개 양방향 환산 · 정확한 배수와 재고 원가 유지',async t=>{
+ const oldFlag=process.env.SHARED_RULES_ENABLED;
+ process.env.SHARED_RULES_ENABLED='1';
+ t.after(()=>{if(oldFlag==null)delete process.env.SHARED_RULES_ENABLED;else process.env.SHARED_RULES_ENABLED=oldFlag});
+ db.exec(`DELETE FROM cf_inventory_head; DELETE FROM cf_inventory_days; DELETE FROM cf_inventory_events; DELETE FROM cf_inventory_outbox;
+ DELETE FROM purchase_materials; DELETE FROM purchase_rules; DELETE FROM purchase_slips; DELETE FROM purchase_lines;
+ DELETE FROM purchase_records; DELETE FROM purchase_shared_units;
+ INSERT INTO purchase_materials VALUES(1,'상자기록','BOX','BOX',1),(2,'낱개기록','개','BOX',150),(3,'기존환산','개','개',1);
+ INSERT INTO purchase_rules VALUES(1,'BOX',1,TRUE),(2,'BOX',150,TRUE),(3,'개',1,TRUE);
+ INSERT INTO purchase_slips VALUES(1,'A','2026-12-29',0,0);
+ INSERT INTO purchase_lines VALUES(1,1,'입력완료',2,'BOX','상자기록',30000),(2,1,'입력완료',2,'BOX','낱개기록',30000);
+ INSERT INTO purchase_records VALUES(1,'2026-12-29',1,1,2,30000),(2,'2026-12-29',2,2,300,30000)`);
+ const set=(id,unit,factor,divisor,box)=>db.prepare('INSERT OR REPLACE INTO purchase_shared_units VALUES(?,?)').run(id,
+  JSON.stringify({unit,factor,divisor,box,links:[{from:'박스',to:'개',amount:150}]}));
+ const toggle=(id,enable=true)=>post('masterToggle',{id,enable});
+ const change=id=>post('masterApplyUnit',{id});
+ const link=async id=>(await handle('masterState')).setup.find(x=>x.id===id);
+ const check=async (id,unit,quantity,average)=>{
+  const d=await state(),p=d.items.find(x=>x.id===id),c=create(d,true),pos=c.netPosition(p);
+  assert.equal(p.unit,unit);assert.equal(c.remaining(p),quantity);assert.equal(pos.average,average);assert.equal(pos.value,30000);
+  assert.equal((await link(id)).unitChange,null);
+ };
+ await t.test('빈 공용 표에서도 신규 사용과 재사용을 차단하고 기존 연결은 유지',async()=>{
+  await assert.rejects(toggle(3),/상품 환산관리/);
+  await assert.rejects(post('masterSave',{item:{id:3,name:'기존환산',unit:'BOX',factor:0.125,box:1,opening:0}}),/상품 환산관리/);
+  process.env.SHARED_RULES_ENABLED='0';
+  await post('masterSave',{item:{id:3,name:'기존환산',unit:'BOX',factor:0.125,box:1,opening:0}});
+  process.env.SHARED_RULES_ENABLED='1';
+  assert.equal((await link(3)).factor,0.125);
+  set(3,'박스',0.125,8,1);
+  assert.equal((await link(3)).unitChange,null);
+  await post('masterSave',{item:{id:3,name:'기존환산',unit:'BOX',factor:0.00666667,box:1,opening:0}});
+  set(3,'박스',1/150,150,1);
+  assert.equal((await link(3)).unitChange.divisor,150);
+  set(3,'박스',0.125,8,1);
+  await change(3);
+ });
+ await t.test('배수 150 또는 나눗수 150으로 전표를 한 번만 계산',async()=>{
+  set(1,'개',150,null,150);set(2,'박스',1/150,150,1);
+  await toggle(1);await toggle(2);await post('masterActivate',{});
+  await check(1,'개',300,100);await check(2,'BOX',2,15000);
+  await toggle(3,false);db.exec('DELETE FROM purchase_shared_units WHERE material_id=3');
+  await assert.rejects(toggle(3),/상품 환산관리/);
+  set(1,'박스',1,1,1);set(2,'개',1,1,150);
+  await assert.rejects(change(1),/당일/);await assert.rejects(change(2),/당일/);
+  await assert.rejects(post('register',{...reg(0,true,1),lines:[{name:'상자기록',unit:'개',qty:1}]}),/재고 상품관리/);
+ });
+ await t.test('마감 후 2박스 ↔ 300개 왕복 전환, 이전 나눗수 제거, 다음 전표와 주문',async()=>{
+  await post('close',{reviewed:true});
+  const archive=await handle('archive',{date:'2026-12-29'});
+  await change(1);await change(2);
+  await check(1,'BOX',2,15000);await check(2,'개',300,100);
+  set(1,'개',150,null,150);set(2,'박스',1/150,150,1);
+  await change(1);await change(2);
+  await check(1,'개',300,100);await check(2,'BOX',2,15000);
+  const after=await link(1);
+  assert.equal(after.divisor,undefined);assert.equal(after.quantityPerStock,undefined);
+  assert.deepEqual(await handle('archive',{date:'2026-12-29'}),archive);
+  db.exec(`INSERT INTO purchase_slips VALUES(2,'B','2026-12-30',0,0);
+   INSERT INTO purchase_lines VALUES(3,2,'입력완료',1,'BOX','상자기록',15000);
+   INSERT INTO purchase_records VALUES(3,'2026-12-30',1,3,1,15000)`);
+  await post('register',{...reg(0,true,1),lines:[{name:'상자기록',unit:'개',qty:150}]});
+  await check(1,'개',300,100);
+ });
+ await t.test('그래프 주문량만 새 기준으로 환산, 마감 수량·조정 단위·매입단가 보존',async()=>{
+  await post('edit',{draft:{1:{remainingRaw:'450'}},confirmed:true});
+  await post('close',{reviewed:true});
+  const original=await handle('archive',{date:'2026-12-30'});
+  const unchanged=await state();
+  assert.equal(unchanged.dates[0].daily[1].chartOrder,undefined);
+  assert.match(screen(unchanged,'detail'),/주문량 150개/);
+  set(1,'박스',1,1,1);await change(1);
+  const d=await state(),snapshot=d.dates[0].daily[1],html=screen(d,'detail');
+  assert.equal(snapshot.chartOrder,1);assert.equal(snapshot.ordered,150);assert.equal(snapshot.unit,'개');
+  assert.match(html,/주문량 1BOX/);assert.match(html,/실사 조정 150 개/);assert.match(html,/단가 15,000원\/BOX/);
+  assert.deepEqual(await handle('archive',{date:'2026-12-30'}),original);
+  const legacy=structuredClone(original);delete legacy.rows.find(x=>x.id===1).receiptMapping;
+  db.prepare('UPDATE cf_inventory_days SET body=? WHERE day=?').run(JSON.stringify(legacy),'2026-12-30');
+  const old=await state();
+  assert.equal(old.dates[0].daily[1].chartOrder,null);
+  assert.doesNotMatch(screen(old,'detail'),/주문량 150BOX/);
+  db.prepare('UPDATE cf_inventory_days SET body=? WHERE day=?').run(JSON.stringify(original),'2026-12-30');
+ });
+ await t.test('한 개를 150입 박스로 바꿨다가 되돌리면 정확히 한 개',async()=>{
+  await post('edit',{draft:{1:{remainingRaw:'0.00666667'}},confirmed:true});
+  await post('close',{reviewed:true});
+  set(1,'개',150,null,150);await change(1);
+  const d=await state(),c=create(d,true);
+  assert.equal(c.opening(d.items.find(p=>p.id===1)),1);
  });
 });

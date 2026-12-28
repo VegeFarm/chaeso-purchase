@@ -119,7 +119,13 @@ def stock_key_ok(req):
 def unit_rules(req:Request):
     if not stock_key_ok(req):return JSONResponse({'error':'stock 인증 필요'},401)
     try:
-        with engine.connect() as c:return common.stock_payload(c)
+        with engine.connect() as c:
+            snapshot=common.stock_payload(c)
+        # Older clients ignore unknown keys. Never let them treat a count
+        # conversion as an unrelated weight-only or unconverted rule.
+        if req.headers.get('X-Unit-Rules') != '2' and any(row.get('links') for row in snapshot['rules']):
+            return JSONResponse({'error':'stock 앱 업데이트 후 규칙을 새로고침하세요.'},409)
+        return snapshot
     except ValueError as exc:return JSONResponse({'error':str(exc)},409)
 
 def stale_rules(body):
@@ -308,12 +314,14 @@ def inventory_products(req:Request,notice=''):
     try:
         state=inv.master_state()
         with engine.connect() as c:
+            managed = common.configs(c) if common.ENABLED else {}
+            managed_ids = {int(i) for i in managed} if common.ENABLED else None
             query=select(rules,materials.c.unit.label('base')).join(materials).where(rules.c.active==True)
             rows=sorted(c.execute(query).mappings().all(),key=lambda r:(korean_key(r['original']),r['id']))
         selected={x['id']:x['name'] for x in state['setup'] if x.get('id') and not x.get('disabled')}
         available={r['material_id'] for r in rows}
         missing=sorted(name for mid,name in selected.items() if mid not in available)
-        return page(req,'inventory_products',rs=rows,selected_ids=selected,changes=[x for x in state['setup'] if x.get('unitChange')],inventory=state,missing_rules=missing,notice=notice)
+        return page(req,'inventory_products',rs=rows,selected_ids=selected,managed_ids=managed_ids,managed=managed,changes=[x for x in state['setup'] if x.get('unitChange')],inventory=state,missing_rules=missing,notice=notice)
     except inv.InventoryUnavailable as exc:
         return page(req,'error',message=str(exc))
 
@@ -361,7 +369,11 @@ def material_edit(req:Request,i:int,material_name:str=Form(...),base_unit:str=Fo
 def rule_page(req:Request,original:str='',source_unit:str='',mid:int=0,repair:int=0):
     with engine.connect() as c:
         ms=get_materials(c);rs=sorted(c.execute(select(rules,materials.c.name.label('material_name'),materials.c.unit.label('base')).outerjoin(materials)).mappings().all(),key=lambda r:(korean_key(r['original']),r['id']))
-        extra={'shared_config':common.configs(c)} if common.ENABLED else {}
+        extra={}
+        if common.ENABLED:
+            cfg=common.configs(c)
+            extra={'shared_config':cfg,
+                   'show_transfer':any(not row['reason'] for row in common.candidates(c))}
     focus=next((r for r in rs if r['id']==repair or (not repair and original and key(original)==key(r['original']))),None)
     return page(req,'rules',focus=focus,ms=ms,rs=rs,original=original,source_unit=source_unit,mid=mid,repair=repair,**extra)
 @app.post('/rules',dependencies=[Depends(auth),Depends(csrf)])

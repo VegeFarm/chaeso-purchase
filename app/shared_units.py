@@ -5,6 +5,7 @@ import os
 import re
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
+from fractions import Fraction
 from sqlalchemy import select, insert, update, text, inspect
 from .db import shared_units, materials, rules
 from .domain import key, unit, log
@@ -33,42 +34,132 @@ def weight(u):
     if not m:return None
     return positive(m[1] or 1)*(1000 if m[2]=='KG' else 1)
 
-def base_grams(record,cfg):
-    v=weight(record)
-    if v:return v
-    if not cfg:return None
-    if unit(record)==unit(cfg['unit']) and cfg['grams']:
-        return D(str(cfg['grams']))
-    for u,g in cfg['sales'].items():
-        if unit(u)==unit(record):return D(str(g))
-    return None
+def count_label(value):
+    normalized = unit(value)
+    return next((u for u in COUNTS if unit(u) == normalized), None)
 
-def clean_config(m,data):
-    if not isinstance(data,dict) or data.get('unit') not in (*COUNTS,'kg'):
+
+def clean_links(raw):
+    """Stored direction is independent of the selected inventory unit."""
+    if not isinstance(raw, list) or len(raw) > len(COUNTS) - 1:
+        raise ValueError('단위 사이의 환산 기준은 최대 5개까지 입력할 수 있습니다.')
+    links, seen = [], set()
+    for item in raw:
+        if not isinstance(item, dict):
+            raise ValueError('환산 기준을 확인하세요.')
+        source, target = item.get('from'), item.get('to')
+        if source not in COUNTS or target not in COUNTS or source == target:
+            raise ValueError('환산할 두 단위는 서로 달라야 합니다.')
+        pair = frozenset((source, target))
+        if pair in seen:
+            raise ValueError('같은 두 단위 사이의 환산 기준은 한 번만 입력하세요.')
+        seen.add(pair)
+        try:
+            amount = positive(item.get('amount'))
+        except ValueError:
+            raise ValueError('환산 수량은 0보다 큰 숫자로 소수 여섯째 자리까지 입력하세요.') from None
+        links.append({'from':source, 'to':target, 'amount':float(amount)})
+    return links
+
+
+def equivalents(cfg):
+    """Stock units per one input unit. Mass is present only if explicitly anchored."""
+    graph = {}
+    def relation(left,right,amount):
+        # 1 left = amount right, e.g. 1 box = 150 pieces.
+        ratio = Fraction(str(amount))
+        graph.setdefault(left, []).append((right, 1 / ratio))
+        graph.setdefault(right, []).append((left, ratio))
+    if cfg['grams'] is not None:
+        relation(cfg['unit'], 'g', cfg['grams'])
+    for label, grams in cfg['sales'].items():
+        relation(label, 'g', grams)
+    for edge in cfg.get('links', []):
+        relation(edge['from'], edge['to'], edge['amount'])
+    scale = {cfg['unit']: Fraction(1)}
+    pending = [cfg['unit']]
+    while pending:
+        src = pending.pop()
+        for dest, ratio in graph.get(src, []):
+            value = scale[src] * ratio
+            if dest not in scale:
+                scale[dest] = value
+                pending.append(dest)
+            elif scale[dest] != value:
+                raise ValueError('환산 기준이 서로 맞지 않습니다. 같은 단위의 수량과 중량을 확인하세요.')
+    if graph.keys() - scale.keys():
+        raise ValueError('재고 기준과 연결되지 않은 단위가 있습니다. 환산 기준을 확인하세요.')
+    return scale
+
+
+def base_grams(record, cfg):
+    grams = weight(record)
+    if grams or not cfg:
+        return grams
+    scale = equivalents(cfg)
+    label = count_label(record)
+    if label not in scale or 'g' not in scale:
+        return None
+    ratio = scale[label] / scale['g']
+    return D(ratio.numerator) / D(ratio.denominator)
+
+
+def exact_value(ratio):
+    """Reject a rounded reciprocal such as 0.00666667 for a 150-piece box."""
+    if not 0 < ratio <= 10_000_000 or (ratio * 100_000_000).denominator != 1:
+        return None
+    return float(ratio)
+
+
+def clean_config(m, data):
+    if not isinstance(data, dict) or data.get('unit') not in (*COUNTS,'kg'):
         raise ValueError('재고 기준 단위를 확인하세요.')
-    name=data['unit']
-    g=D(1000) if name=='kg' else positive(data['grams']) if data.get('grams') is not None else None
-    sales=data.get('sales',{})
-    if not isinstance(sales,dict) or any(u not in COUNTS or u==name for u in sales):
+    name = data['unit']
+    g = positive(data['grams']) if data.get('grams') is not None else None
+    if name == 'kg':
+        if g not in (None, D(1000)):
+            raise ValueError('1kg은 1,000g입니다.')
+        g = D(1000)
+    sales = data.get('sales', {})
+    if not isinstance(sales, dict) or any(u not in COUNTS or u == name for u in sales):
         raise ValueError('추가 환산에는 기준과 다른 판매 단위를 하나씩 입력하세요.')
-    if sales and not g:raise ValueError('추가 환산을 사용할 때 기준 중량이 필요합니다.')
-    cfg=dict(unit=name,grams=float(g) if g else None,sales={k:float(positive(v)) for k,v in sorted(sales.items())})
-    record=unit(m['unit'])
-    if not record:raise ValueError('먼저 원물관리에서 기록단위를 지정하세요.')
-    rg=base_grams(record,cfg)
-    if record==unit(name):div=ONE
-    elif rg and g:div=g/rg
-    else:
-        raise ValueError('기록단위와 재고 기준을 연결할 수 없습니다. 기록단위의 중량을 추가 환산에 입력하거나 같은 단위를 선택하세요.')
-    if not D('0.00000001')<=div<=10000000 or div!=div.quantize(D('.00000001')):
-        raise ValueError('기록단위 환산값을 소수 8자리까지 정확히 계산할 수 없습니다. 재고 기준을 확인하세요.')
-    box=None
-    if name=='박스':box=ONE
-    elif record=='BOX':box=ONE/div
-    elif unit(m['display_unit'])=='BOX' and m['display_factor']:box=m['display_factor']/div
-    elif '박스' in sales and g:box=D(str(sales['박스']))/g
-    # This field drives the large-adjustment warning only, never a receipt.
-    cfg.update(divisor=float(div),box=float(box.quantize(D('0.00000001'))) if box and D('.00000001')<=box<=10000000 else None)
+    links = clean_links(data.get('links', []))
+    if sales and not g and not links:
+        raise ValueError('추가 환산을 사용할 때 기준 중량이 필요합니다.')
+    cfg = dict(unit=name, grams=float(g) if g else None,
+               sales={k:float(positive(v)) for k,v in sorted(sales.items())})
+    if links:
+        cfg['links'] = links
+    scale = equivalents(cfg)
+    record = unit(m['unit'])
+    if not record:
+        raise ValueError('먼저 원물관리에서 기록단위를 지정하세요.')
+    rg = weight(record)
+    factor = (scale.get('g', 0) * Fraction(rg)) if rg else scale.get(count_label(record))
+    if not factor:
+        raise ValueError('기록단위와 재고 기준을 연결할 수 없습니다. 두 단위 사이의 환산 기준을 입력하세요.')
+    # Prefer the old divisor for existing mappings. For whole-count multipliers,
+    # keep the original integer instead of the recurring reciprocal.
+    divisor = exact_value(1 / factor)
+    cfg['divisor'] = divisor
+    if divisor is None:
+        if not links or exact_value(factor) is None:
+            raise ValueError('기록단위 환산값을 소수 8자리까지 정확히 계산할 수 없습니다. 재고 기준을 확인하세요.')
+        cfg['factor'] = exact_value(factor)
+    box = scale.get('박스') if links else None
+    if box is None:
+        if name == '박스':
+            box = Fraction(1)
+        elif record == 'BOX':
+            box = factor
+        elif unit(m['display_unit']) == 'BOX' and m['display_factor']:
+            box = Fraction(str(m['display_factor'])) * factor
+        else:
+            box = scale.get('박스')
+    # Used for the large manual adjustment warning, never for receipts.
+    cfg['box'] = None
+    if box and Fraction(1,100000000) <= box <= 10_000_000:
+        cfg['box'] = float((D(box.numerator)/D(box.denominator)).quantize(D('.00000001')))
     return cfg
 
 def configs(c):
@@ -156,7 +247,10 @@ def stock_payload(c):
                 if taken or key(label) in seen or len(label)>100 or any(ch in label for ch in ',\r\n'):
                     raise ValueError('stock 연결 이름이 겹치거나 올바르지 않습니다. '+label)
                 seen.add(key(label))
-                managed.append(dict(name=label,unit=cfg['unit'],grams=cfg['grams'],sales=cfg['sales']))
+                row = dict(name=label, unit=cfg['unit'], grams=cfg['grams'], sales=cfg['sales'])
+                if cfg.get('links'):
+                    row['links'] = cfg['links']
+                managed.append(row)
     return {'enabled':bool(managed),'rules':managed,'version':digest(managed)}
 
 def defaults():
@@ -201,6 +295,6 @@ def candidates(c):
         preview=[]
         if not reason:
             for factor in sorted(active[mid]):
-                preview.append((factor,factor/D(str(d['divisor']))))
+                preview.append((factor,factor/D(str(d['divisor'])) if d['divisor'] else factor*D(str(d['factor']))))
         rows.append(dict(name=n,mid=mid,reason=reason,cfg=d,record=m['unit'] if m else '',preview=preview))
     return rows

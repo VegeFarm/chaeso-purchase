@@ -41,7 +41,21 @@ def run():
                     save_rule(c,n,mid,'BOX',k,n!='뉴그린')
                     m[n]=mid
                 save_rule(c,'고수(단)',m['고수'],'',1,True)
+            # A new inventory product requires an explicit stock unit.
+            auth=('demo',password)
+            pending=client.get('/inventory/products',auth=auth).text
+            assert '방울토마토 재고 기준 설정' in pending
+            current=inv.master_state()
+            rejected=client.post('/inventory/products',auth=auth,data=dict(csrf=TOKEN,
+                version=current['version'],work_date=current['date'],material_id=m['방울토마토'],action='enable'))
+            assert '먼저 설정' in rejected.text and not any(x.get('id')==m['방울토마토'] for x in inv.master_state()['setup'])
+            # Reproduce a material already enabled before shared rules existed.
+            from app.db import shared_units
+            with engine.begin() as c:
+                common.save(c,m['방울토마토'],json.dumps(dict(unit='kg',grams=1000,sales={})), 'null')
             change(m['방울토마토'],'enable')
+            with engine.begin() as c:
+                c.execute(shared_units.delete().where(shared_units.c.material_id==m['방울토마토']))
             assert inv.master_state()['setup'][-1]['unit']=='kg'
             transfer=client.get('/rules/transfer',auth=('demo',password))
             data=BeautifulSoup(transfer.text,'html.parser')

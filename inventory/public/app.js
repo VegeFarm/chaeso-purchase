@@ -284,7 +284,12 @@ function purchaseDailyHistory(p){
 }
 function trendSeries(p){
  const series=new Map(purchaseDailyHistory(p).map(r=>[r.date,{date:r.date,price:r.price,priceStatus:r.priceStatus,orderQty:null,orderStatus:'unknown'}]));
- for(const record of dates)if(record.totals[p.id]!=null)series.set(record.fromDate,{...series.get(record.fromDate),date:record.fromDate,orderQty:record.totals[p.id],orderStatus:'confirmed'});
+ for(const record of dates)if(record.totals[p.id]!=null){
+  const daily=record.daily?.[p.id];
+  const converted=daily?.chartOrder!==undefined;
+  const orderQty=converted?daily.chartOrder:record.totals[p.id];
+  series.set(record.fromDate,{...series.get(record.fromDate),date:record.fromDate,orderQty,converted,orderStatus:orderQty==null?'unknown':'confirmed'});
+ }
  series.set(state.date,{...series.get(state.date),date:state.date,orderQty:ordered(p),orderStatus:'confirmed'});
  return [...series.values()].sort((a,b)=>a.date.localeCompare(b.date))
 }
@@ -310,7 +315,7 @@ function flowDayRows(p,range){
 function flowDayDetails(p,row){
   const {purchase,daily}=row,money=purchase?won(purchase.amount)+'원':'—';
   const status=!daily?'재고 기록 없음':row.date===state.date?'진행 중':'마감 완료';
-  const adjustment=daily?.adjustment?` · 실사 조정 ${fmt(daily.adjustment,8)} ${safe(p.unit)}`:'';
+  const adjustment=daily?.adjustment?` · 실사 조정 ${fmt(daily.adjustment,8)} ${safe(daily.unit||p.unit)}`:'';
   const receiptRows=purchase?.sourceRows||[];
   const purchaseDetails=receiptRows.length?`<div class="flow-subtitle">매입전표</div><div class="table-wrap"><table class="lot-originals"><thead><tr><th>전표</th><th class="right">기록수량</th><th class="right">단가</th><th class="right">금액</th></tr></thead><tbody>${receiptRows.map(receipt=>`<tr><td>${safe(receipt.slip_number||'매입 기록')}</td><td class="right">${fmt(receipt.quantity,8)} ${safe(receipt.unit||purchase.recordUnit)}</td><td class="right">${receipt.quantity>0?won(receipt.amount/receipt.quantity)+'원':'—'}</td><td class="right">${won(receipt.amount)}원</td></tr>`).join('')}</tbody></table></div>`:'';
   return `<div class="flow-day-details"><div class="flow-day-meta"><span>매입금액 <b>${money}</b></span>${purchase?`<span>직전 매입일 대비 ${priceChange(purchase.delta)}</span>`:''}<span>${status}${adjustment}</span></div>${purchaseDetails}</div>`;
@@ -328,7 +333,10 @@ function flowTableRows(p,rows){
 }
 function purchaseHistoryPanel(p,position=netPosition(p)){
   const range=priceRange(),summary=purchasePriceSummary(p,range),historyRows=flowDayRows(p,range),size=[10,20,50,100].includes(state.priceSize)?state.priceSize:10,total=historyRows.length,offset=Math.min(Math.max(0,state.priceOffset||0),Math.max(0,Math.floor((total-1)/size)*size)),rows=historyRows.slice(offset,offset+size);
-  const graph=window.InventoryTrend?.render({name:p.name,unit:p.unit,priceUnit:summary.unit,asOf:state.date,startDate:range.start,endDate:range.end,hideRangeControls:true,hideDataTable:true,daily:summary.daily,series:trendSeries(p),priceLabel:'평균 매입단가'})||'<div class="empty">그래프를 준비하고 있습니다.</div>';
+  const series=trendSeries(p);
+  const note=series.some(r=>r.converted&&r.date>=range.start&&r.date<=range.end)
+   ?'<p class="trend-example-note">그래프는 주문량을 현재 재고 단위로 환산합니다. 환산할 수 없는 날짜는 미확인으로 표시합니다. 아래 표는 마감 당시 수량입니다.</p>':'';
+  const graph=(window.InventoryTrend?.render({name:p.name,unit:p.unit,priceUnit:summary.unit,asOf:state.date,startDate:range.start,endDate:range.end,hideRangeControls:true,hideDataTable:true,daily:summary.daily,series,priceLabel:'평균 매입단가'})||'<div class="empty">그래프를 준비하고 있습니다.</div>')+note;
   const comparison=`<div class="price-set" aria-label="매입단가 비교">${priceCard('최근 매입단가',summary.last,summary.unit,summary.last?dateLabel(summary.last.date):'매입 기록 없음')}${priceCard('직전 매입단가',summary.previous,summary.unit,summary.previous?dateLabel(summary.previous.date):'이전 매입 없음')}${priceCard('최근 7일 평균',summary.windows[7],summary.unit,'종료일 기준 · '+summary.windows[7].count+'일 매입')}${priceCard('최근 30일 평균',summary.windows[30],summary.unit,'종료일 기준 · '+summary.windows[30].count+'일 매입')}</div>`;
   return `<div class="price-workspace flow-workspace">${graph}<section class="panel flow-daily-panel"><div class="panel-head"><h2>날짜별 흐름</h2><span class="small muted">수량 ${safe(p.unit)} · 평균 매입단가 원/${safe(summary.unit)}</span></div><div class="flow-table-note">작업일은 현재 수량, 지난 날짜는 마감 수량입니다. 날짜를 누르면 실사 조정과 전표를 확인할 수 있습니다.</div><div class="table-wrap"><table class="flow-daily-table daily-ledger"><thead><tr><th>날짜</th>${['재고','입고','보유수량','주문수량','남은수량','평균 매입단가'].map(label=>`<th class="right">${label}</th>`).join('')}</tr></thead><tbody>${flowTableRows(p,rows)||'<tr><td colspan="7" class="empty">조회 기간에 기록이 없습니다.</td></tr>'}</tbody></table></div><div class="price-pagination"><label>기록 표시 <select class="select" id="price-page-size" aria-label="기간 내 기록 표시 개수">${[10,20,50,100].map(n=>`<option value="${n}" ${size===n?'selected':''}>${n}개</option>`).join('')}</select></label><span>${total?offset+1:0}–${Math.min(offset+size,total)} / ${total}일</span><div class="actions"><button class="btn small" data-price-offset="${Math.max(0,offset-size)}" ${offset===0?'disabled':''}>이전</button><button class="btn small" data-price-offset="${offset+size}" ${offset+size>=total?'disabled':''}>다음</button></div></div></section><p class="trend-example-note">재고 기록이 없는 날짜는 — 로 표시합니다. 음수로 마감한 수량은 다음 날 0으로 이월합니다.</p><div class="flow-support">${fold('단가 비교',comparison,'flow-price-comparison')}${purchaseRecordFold(p)}${fold('수정 이력',changesPanel(p),'flow-changes-'+p.id)}${fold('계산 기준','<p>보유수량은 재고 + 입고입니다. 남은수량에 입력한 차이는 별도로 기록하며, 이후 주문 변경과 마감·이월에 한 번만 반영합니다.</p><p>오래된 입고일부터 사용한 것으로 계산합니다. 수량 수정으로 추가한 분량은 수정일에 배치하고, 날짜별 남은수량과 3일 이상 알림도 이 날짜를 기준으로 합니다. 실제 매입전표는 변경하지 않습니다.</p><p>평균 매입단가는 날짜별 매입금액 합계 ÷ 기록수량 합계입니다. 재고 평균원가는 현재 남아 있는 물량의 가중평균이며, 수정 증가분에는 저장 당시 최근 매입일 단가를 적용합니다.</p><p>매입 없는 날의 단가는 비워 두고 확인된 주문량만 표시합니다. 원가 미확인분이 있으면 전체 재고 평균원가는 계산하지 않습니다.</p>','flow-help')}</div></div>`;
 }
@@ -402,6 +410,7 @@ function quantityPerStock(x){
  if(!x?.id)return '';
  return x.divisor||Number((1/x.factor).toFixed(8));
 }
+const suggestedQuantity=rec=>rec?(rec.divisor??Number((1/rec.factor).toFixed(8))):'';
 function mapping(){
  const headerHtml=header('품목·단위 연결','재고 수량 = 매입 기록수량 ÷ 재고단위당 수량 · stock 최종 단위와 재고 단위를 일치시키세요.',(data.active?btn('품목 추가','add-item','plus','primary'):'')+btn('새로고침','refresh'));
  if(data.active){
@@ -474,12 +483,12 @@ function applyMaterial(row,mode){
   const unit=m?.suggestion?.unit||m?.unit||'';
   f('unit').value=unit;
   const rec=suggestedForUnit(m,unit);
-  f('quantityPerStock').value=rec?.divisor??'';
+  f('quantityPerStock').value=suggestedQuantity(rec);
   f('box').value=rec?.box??'';
   row.dataset.auto='1';
  }else if(mode==='unit'){
   const rec=suggestedForUnit(m,f('unit').value.trim());
-  f('quantityPerStock').value=rec?.divisor??'';
+  f('quantityPerStock').value=suggestedQuantity(rec);
   f('box').value=rec?.box??'';
   row.dataset.auto='1';
  }else if(mode==='missing'&&m){
@@ -487,7 +496,7 @@ function applyMaterial(row,mode){
   const unit=f('unit').value.trim()||m.suggestion?.unit||m.unit||'';
   if(!f('unit').value.trim())f('unit').value=unit;
   const rec=suggestedForUnit(m,unit);
-  if(!f('quantityPerStock').value.trim()&&rec)f('quantityPerStock').value=rec.divisor;
+  if(!f('quantityPerStock').value.trim()&&rec)f('quantityPerStock').value=suggestedQuantity(rec);
   if(!f('box').value.trim()&&rec?.box!=null)f('box').value=rec.box;
  }
  if(f('box'))f('box').placeholder='1박스당 · 확인 필요';
