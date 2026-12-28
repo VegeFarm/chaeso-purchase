@@ -1,6 +1,6 @@
 'use strict';
 const http=require('node:http'),fs=require('node:fs'),crypto=require('node:crypto');
-const {init,local}=require('./db'),{handle,flushSheet}=require('./service');
+const {init,local}=require('./db'),{handle,flushSheet,autoClose}=require('./service');
 const env=process.env;
 const match=(a,b)=>crypto.timingSafeEqual(...[a,b].map(x=>crypto.createHash('sha256').update(x).digest()));
 function reply(res,status,body,type='application/json; charset=utf-8'){
@@ -39,6 +39,19 @@ async function serve(req,res){
 async function start(){
  if(!(env.STOCK_API_TOKEN?.length>=32))throw Error('32자 이상의 stock 토큰 설정 필요');
  await init();
+ if(!local&&env.INVENTORY_AUTO_CLOSE!=='0'){
+  // Run on restart and at each minute boundary. Retry blocked days safely.
+  let lastError='';
+  async function tick(){
+   try{await autoClose();lastError=''}
+   catch(e){
+    const message=e.status===409?e.message:(e.code||e.name);
+    if(message!==lastError)console.warn('재고 자동 마감 보류',message);
+    lastError=message;
+   }finally{setTimeout(tick,60000-Date.now()%60000+150).unref()}
+  }
+  void tick();
+ }
  const server=http.createServer(serve);
  server.listen(Number(env.PORT||3000),env.INVENTORY_BIND_HOST||(local?'127.0.0.1':'0.0.0.0'));
  if(!local&&env.INVENTORY_SHEET_ENABLED!=='0'){let busy=false;setInterval(async()=>{if(busy)return;busy=true;try{await flushSheet()}catch{console.error('시트 대기열 점검 필요')}finally{busy=false}},5000)}

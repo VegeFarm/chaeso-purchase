@@ -2,7 +2,7 @@
 process.env.LOCAL_TEST='1';delete process.env.DATABASE_URL;delete process.env.TEST_DB;
 delete process.env.INVENTORY_PASSWORD;process.env.STOCK_API_TOKEN='only-for-test-'.repeat(4);
 const {test}=require('node:test'),assert=require('node:assert/strict'),{randomUUID}=require('node:crypto');
-const {db,init}=require('./db'),{handle,flushSheet}=require('./service'),seed=require('./seed.json'),create=require('./public/app');
+const {db,init}=require('./db'),{handle,flushSheet,autoClose}=require('./service'),seed=require('./seed.json'),create=require('./public/app');
 const state=()=>handle('state');
 async function cmd(kind,fields={}){
  const d=await state();return {date:d.date,version:d.version,requestId:randomUUID(),...fields}
@@ -45,6 +45,34 @@ test('실사 → 전표 → 수정·취소 → 차수 → 이월',async t=>{
  await t.test('화면 생성 및 잔량 초기값',async()=>{
   const d=await state();assert.match(screen(d,'overview'),/stock-remaining-1/);assert.match(screen(d,'detail'),/매입단가와 주문량/);assert.match(screen(d,'mapping'),/단위 변경/);
  });
+ await t.test('날짜 통합 정렬과 상품 검색 및 재고표 표시',async()=>{
+  const d=await state(),flow=screen(d,'detail'),overview=screen(d,'overview');
+  assert.match(flow,/data-material-picker/);
+  assert.match(flow,/class="flow-current"/);
+  assert.match(flow,/data-action="flow-lots"/);
+  assert.doesNotMatch(flow.split('daily-ledger')[1].split('</thead>')[0],/잔량 평균원가|1차|2차|3차/);
+  assert.doesNotMatch(flow,/기간 내 매입·주문 기록|detail-title/);
+  const days=Array.from(flow.matchAll(/data-flow-date="\d+-([0-9-]+)"/g),m=>m[1]);
+  assert(days.length>=2);
+  assert.deepEqual(days,[...new Set(days)].sort().reverse());
+  assert.doesNotMatch(overview,/선취 목록/);
+  assert.match(overview,/value="0.13"/);
+  assert(d.items.some(x=>create(d,true).opening(x)===0.125));
+ });
+ await t.test('이월 재고 15와 새 입고 20 · 주문 및 실사 후 FIFO 원가',async()=>{
+  const d=await state(),p=d.items.find(x=>x.id===1);
+  d.date='2026-12-30';d.orders[1]=[10,0,0];
+  d.openings[1]=[{id:'prev',stockDate:'2026-12-28',qty:15,price:5100,seq:0,carried:true}];
+  const receipt=d.purchaseRecords.find(r=>r.raw_material_id===1&&r.day==='2026-12-29');
+  d.purchaseRecords=[{...receipt,day:d.date,quantity:200,amount:106000}];
+  const c=create(d,true);
+  assert.equal(c.remaining(p),25);assert.equal(c.netPosition(p).average,5260);
+  c.state.setCell(p,'remaining','23');
+  const changes=c.prepareEdits().changes,batch=c.recordManual(changes);
+  for(const event of changes[0].events)d.adjustments.unshift({...event,batchId:batch.id});
+  assert.equal(c.remaining(p),23);assert.equal(c.netPosition(p).value,121300);
+  assert.equal(c.netPosition(p).average,121300/23);
+ });
  await t.test('같은 원본 재등록 보호',async()=>{
   const a=reg(0,true,1),b=await post('register',a);
   await assert.rejects(post('register',a),/같은 파일/);await post('undo',{id:b.batch});
@@ -73,14 +101,36 @@ test('실사 → 전표 → 수정·취소 → 차수 → 이월',async t=>{
   await post('edit',{draft:{1:{wave2:'2'}}});await assert.rejects(post('undo',{id}),/후속/);
  });
  await t.test('시트 실패 후 최종값 재전송',async()=>{
+  await assert.rejects(autoClose('2026-12-30'),/시트/);
   await flushSheet(async()=>({ok:false}));assert.equal((await state()).sheet[0].attempts,1);
   for(let i=0;i<3;i++)await flushSheet(async j=>{assert.equal(j.items.length,29);return {ok:true,updated:29}});
   assert.equal((await state()).sheet.length,0);
  });
  await t.test('미처리 차단·이월·과거 수정 감지',async()=>{
   db.exec("INSERT INTO purchase_lines VALUES(3,1,'확인 필요',1,'kg','미등록',1)");
+  await assert.rejects(autoClose('2026-12-30'),/전표/);
   await assert.rejects(post('close'),/전표/);db.exec("UPDATE purchase_lines SET status='미사용제외' WHERE id=3");
+  assert((await autoClose('2026-12-29')).skipped);
+  assert((await autoClose('2026-12-31')).skipped);
+  const saved=db.prepare('SELECT body FROM cf_inventory_head').get().body;
+  const results=await Promise.all([autoClose('2026-12-30'),autoClose('2026-12-30')]);
+  assert.equal(results.filter(x=>x.ok).length,1);
+  assert.equal((await state()).date,'2026-12-30');
+  assert.equal((await first()).opening,33);
+  assert.equal((await handle('archive',{date:'2026-12-29'})).automatic,true);
+  const live=await state();
+  assert.equal(live.dates[0].daily[1].remaining,33);
+  assert.equal(live.dates[0].daily[2].remaining,-4);
+  const next=create(live,true);
+  next.state.orders[1]=[10,0,0];
+  assert.equal(next.remaining(live.items.find(p=>p.id===1)),23);
+  const html=screen(live,'detail');
+  assert.match(html.split('data-flow-date="1-2026-12-29"')[1].split('</tr>')[0],/<b>33<\/b>/);
+  assert.match(html.split('data-flow-date="1-2026-12-30"')[1].split('</tr>')[0],/<b>23<\/b>/);
+  db.exec("DELETE FROM cf_inventory_days;DELETE FROM cf_inventory_events WHERE key_id LIKE 'automatic-close-%'");
+  db.prepare('UPDATE cf_inventory_head SET body=?').run(saved);
   const a=await cmd('close');await handle('close',a);assert((await handle('close',a)).duplicate);
+  assert((await autoClose('2026-12-30')).skipped);
   assert.equal((await first()).opening,33);assert.equal((await handle('stock')).rows[1].opening,0);
   assert.equal((await handle('archive',{date:a.date})).rows.find(x=>x.id===2).remaining,-4);assert.deepEqual((await state()).drift,[]);
   db.exec('UPDATE purchase_records SET amount=55000 WHERE id=1');assert.deepEqual((await state()).drift,[a.date])

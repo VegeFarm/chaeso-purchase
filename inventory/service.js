@@ -95,6 +95,13 @@ async function load(q){
  const data={...head,version,materials,purchaseRecords,receiptLinks,items,dates,blockers,mappingNotices,outside,sheet,seed,now:today()};
  data.past=Object.fromEntries(dates.map(x=>[x.fromDate,dayHash(purchaseRecords.filter(r=>Object.hasOwn(x.totals,r.raw_material_id)),x.fromDate)]));
  data.drift=dates.filter(x=>data.past[x.fromDate]!==head.accepted?.[x.fromDate]).map(x=>x.fromDate);
+ data.autoEnabled=process.env.INVENTORY_AUTO_CLOSE!=='0';
+ if(data.autoEnabled&&head.active&&head.date<data.now){
+  data.autoNotice=head.date!==dueDay(data.now)?'이틀 이상 지난 작업일입니다. 날짜별로 수동 마감하세요.':
+    blockers.length?'미처리 전표 또는 재고 설정 확인 필요':sheet.length?'구글시트 전송 대기':
+    data.drift.length?'마감 후 변경된 전표 확인 필요':mappingNotices.length?'원물 환산 확인 후 수동 마감 필요':
+    outside.length?'관리 외 품목 확인 후 수동 마감 필요':'마감 조건 확인 중 · 새로고침 후에도 남아 있으면 수동 마감에서 확인하세요.';
+ }
  const calc=create(data,true);
  if(head.active)for(const p of items)if(calc.netPosition(p).sourceIssue)blockers.push(p.name+' 전표 변경 영향 · 기존 조정 취소 필요');
  return {data,head,calc}
@@ -311,15 +318,53 @@ function edit(head,d,c,a){
  }
  return b
 }
+// Private scheduler entry, never accepted as an HTTP action.
+const automatic = Symbol('kst-close');
+function dueDay(now){
+ const day=new Date(now+'T00:00:00Z');
+ day.setUTCDate(day.getUTCDate()-1);
+ return day.toISOString().slice(0,10);
+}
+function autoClose(now=today()){
+ return handle(automatic,{now:local?now:today()},'scheduler');
+}
 async function handle(kind,a={},role='admin'){
  return transaction(async q=>{
+  const scheduled=kind===automatic;
+  if(scheduled){
+   // transaction() already holds the same advisory lock used by manual closes.
+   const row=(await q('SELECT body FROM cf_inventory_head WHERE id=1'))[0];
+   const head=row&&JSON.parse(row.body);
+   if(!head?.active||head.date!==dueDay(a.now))return {skipped:true};
+   kind='close';
+  }
   if(kind==='archive'){
    const row=(await q('SELECT body FROM cf_inventory_days WHERE day=$1',[a.date]))[0];
    requireThat(row,'마감 기록 없음');return JSON.parse(row.body)
   }
   if(!local&&!['state','stock','masterState'].includes(kind))requireThat((await q('SELECT id FROM purchase_write_lock WHERE id=1 FOR SHARE')).length===1,'매입 DB 초기화 확인');
   const {head,data:d,calc:c}=await load(q);
-  if(kind==='state')return d;
+  if(scheduled){
+   if(d.mappingNotices.length)requireThat(false,'원물 환산 변경 확인');
+   a={date:head.date,version:d.version,requestId:'automatic-close-'+head.date};
+  }
+  if(kind==='state'){
+   // Project only the frozen quantities. Never send complete archived journals/lots.
+   if(d.dates.length){
+    const summaries=await q(local?
+     `SELECT day,j.value AS item FROM cf_inventory_days, json_each(body,'$.rows') j`:
+     `SELECT day, json_build_object('id',r->>'id','opening',r->'opening',
+        'incoming',r->'incoming','onhand',r->'onhand','ordered',r->'ordered',
+        'remaining',r->'remaining','adjustment',r->'adjustment')::text AS item
+        FROM cf_inventory_days CROSS JOIN LATERAL json_array_elements(body::json->'rows') AS entries(r)`);
+    const byDay=new Map(d.dates.map(day=>[day.fromDate,day.daily={}]));
+    for(const {day,item} of summaries){
+     const {id,opening,incoming,onhand,ordered,remaining,adjustment}=JSON.parse(item);
+     byDay.get(day)[id]={opening,incoming,onhand,ordered,remaining,adjustment};
+    }
+   }
+   return d;
+  }
   if(kind==='stock')return stock(d,c);
   if(kind==='masterState')return masterState(d);
   requireThat(['setup','masterSave','masterSuggest','masterActivate','register','undo','close','edit','retry','ack'].includes(kind),'작업 확인 필요');
@@ -369,7 +414,7 @@ async function handle(kind,a={},role='admin'){
     requireThat(!d.outside.length||a.reviewed,'관리 외 품목을 확인하세요.');
     let rows;try{rows=c.rolloverRows()}catch(e){requireThat(false,e.message)}
     const next=c.dayAfter(old),closed=new Date().toISOString();
-    const archive={fromDate:old,toDate:next,closedAt:closed,rows,journal:head.journal,receipts:d.purchaseRecords.filter(r=>r.day===old),outside:d.outside};
+    const archive={automatic:scheduled,fromDate:old,toDate:next,closedAt:closed,rows,journal:head.journal,receipts:d.purchaseRecords.filter(r=>r.day===old),outside:d.outside};
     head.accepted={...head.accepted,[old]:dayHash(d.purchaseRecords.filter(r=>d.items.some(p=>p.id===r.raw_material_id)),old)};
     await q('INSERT INTO cf_inventory_days(day,closed,totals,body) VALUES($1,$2,$3,$4)',[old,closed,JSON.stringify(Object.fromEntries(rows.map(r=>[r.id,r.ordered]))),JSON.stringify(archive)]);
     head.openings=Object.fromEntries(rows.map(r=>[r.id,r.position.lots.filter(l=>l.qty>0).map(({usedQty,beforeQty,sourceIndex,...lot})=>({...lot,carried:true,carriedFrom:old,carriedOn:next}))]));
@@ -404,4 +449,4 @@ async function sendGoogle(job){
  const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload),signal:AbortSignal.timeout(6000)});
  if(!r.ok)throw Error('sheet');return r.json()
 }
-module.exports={handle,flushSheet}
+module.exports={handle,flushSheet,autoClose}
