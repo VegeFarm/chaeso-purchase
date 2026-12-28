@@ -335,6 +335,7 @@ test('통합 원물관리 설정·시작·추가 및 기존 재고 보존', asyn
   await post('masterSave',{item:{id:1001,name:'신규품목',unit:'kg',box:2,quantityPerStock:1,opening:4}});
  });
  await t.test('기존 실사 잔량 및 신규 기초재고를 시작하고 기존 단위·수량 보존',async()=>{
+  await post('masterSave',{disable:true,item:{id:2}});
   await post('masterActivate',{});
   const s=await handle('stock');assert.equal(s.rows.find(x=>x.name==='고수').opening,30);assert.equal(s.rows.find(x=>x.name==='신규품목').opening,4);
   await assert.rejects(post('masterSave',{disable:true,item:{id:1}}),/이력 보호/);
@@ -352,4 +353,23 @@ test('BOX 규칙이 일치할 때만 기록단위로 추천하고 저장된 예�
  assert.equal((await get()).masterBoxConflict,true);
  assert.equal((await get()).suggestion.box,null);
  assert.deepEqual((await handle('masterState')).setup,before);
+});
+test('박스 미등록 kg 연결·100g 환산·기초잔량·실사·취소',async()=>{
+ db.exec(`DELETE FROM cf_inventory_head; DELETE FROM cf_inventory_days; DELETE FROM cf_inventory_events; DELETE FROM cf_inventory_outbox;
+ UPDATE purchase_materials SET name='기존'||id WHERE name IN ('로즈마리','바질');
+ INSERT INTO purchase_materials VALUES(2001,'로즈마리','100g','kg',10),(2002,'바질','kg',NULL,NULL);
+ INSERT INTO purchase_lines VALUES(2001,40,'입력완료',66,'100g','로즈마리',66000);
+ INSERT INTO purchase_records VALUES(2001,'2026-12-29',2001,2001,66,66000);`);
+ await post('masterSave',{item:{id:1,name:'고수',alias:'고수',unit:'단',quantityPerStock:1,box:10}});
+ const old=(await state()).setup[0];
+ await post('masterSuggest',{});
+ assert.deepEqual((await state()).setup[0],old);
+ await post('masterActivate',{});
+ const rows=(await handle('stock')).rows,r=rows.find(x=>x.name==='로즈마리');
+ assert.equal(r.unit,'kg');assert.equal(r.opening,6.6);assert.equal(r.incoming,6.6);assert.equal(r.remaining,13.2);
+ assert.equal(rows.find(x=>x.name==='바질').opening,1);
+ const a=await post('edit',{draft:{2001:{remainingRaw:'25'}}});
+ assert.equal((await state()).adjustments[0].boxDelta,null);
+ await post('undo',{id:a.batch});
+ assert.equal((await handle('stock')).rows.find(x=>x.name==='로즈마리').remaining,13.2);
 });

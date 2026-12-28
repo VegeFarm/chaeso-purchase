@@ -110,7 +110,7 @@ function mappingRow(x,d,used,names,prior=null){
  requireThat(m&&m.unit&&!used.has(m.id),name+' 원물 단위 또는 중복 확인');used.add(m.id);
  const alias=text(x.alias||name);
  requireThat(!names.has(key(alias)),'중복된 stock 이름 '+alias);names.add(key(alias));
- const unit=text(x.unit),box=number(x.box,true);
+ const unit=text(x.unit),box=x.box==null||x.box===''?(unitKey(unit)==='BOX'?1:null):number(x.box,true);
  const common={id:m.id,name,record:text(m.unit),alias,unit,box};
  if(Object.hasOwn(x,'quantityPerStock')){
   const raw=x.quantityPerStock,entered=Number(raw);
@@ -186,7 +186,14 @@ async function addItem(q,head,d,c,a){
  // No order, adjustment, archived inventory, or sheet queue is altered here.
 }
 function masterSuggestion(m){
- return m.unit?{unit:m.unit,divisor:1,factor:1,box:m.masterBoxRecord}:null;
+ const b=m.purchaseBasis;
+ if(!b.record)return null;
+ const weight=unitKey(b.display)==='KG'&&['100G','G'].includes(unitKey(b.record));
+ const divisor=weight?b.quantityPerDisplay:1;
+ if(weight&&divisor!==(unitKey(b.record)==='100G'?10:1000))return null;
+ const unit=weight?b.display:b.record;
+ const box=unitKey(unit)==='BOX'?1:m.masterBoxRecord/divisor;
+ return {unit,divisor,factor:1/divisor,box:box>0&&box<=10000000&&Number(box.toFixed(8))===box?box:null};
 }
 function masterState(d){
  return {date:d.date,active:d.active,version:d.version,seed:d.seed,setup:d.setup.length?d.setup.map(x=>x.id?{...x,quantityPerStockUI:quantityPerStock(x)}:x):d.seed.map(x=>({name:x.name,skip:true})),materials:d.materials.map(m=>({...m,suggestion:masterSuggestion(m)})),mappingNotices:d.mappingNotices,blockers:d.blockers};
@@ -239,7 +246,7 @@ function masterSuggest(head,d){
  const aliases=new Set(head.setup.filter(x=>x.id).map(x=>key(x.alias)));
  head.setup=head.setup.map(x=>{
   if(x.id)return x;
-  const candidates=d.materials.filter(m=>m.name===x.name&&!used.has(m.id)&&masterSuggestion(m)?.box>0);
+  const candidates=d.materials.filter(m=>m.name===x.name&&!used.has(m.id)&&masterSuggestion(m)!=null);
   if(candidates.length!==1||aliases.has(key(x.name)))return x;
   const m=candidates[0],s=masterSuggestion(m);
   return mappingRow({name:x.name,id:m.id,alias:x.name,unit:s.unit,quantityPerStock:s.divisor,box:s.box},d,used,aliases);

@@ -18,7 +18,7 @@
  seed.addEventListener('change',syncOpening);
  function preview(){
   const u=field('stock_unit').value||'—';
-  document.getElementById('stock-basis').textContent='stock '+alias.value+' · 재고 1 '+u+' = '+(field('quantity_per_stock').value||'?')+' '+form.dataset.record+' · 1박스 = '+(field('box').value||'?')+' '+u;
+  document.getElementById('stock-basis').textContent='stock '+alias.value+' · 재고 1 '+u+' = '+(field('quantity_per_stock').value||'?')+' '+form.dataset.record+(field('box').value?' · 1박스 = '+field('box').value+' '+u:' · 박스 규격 미등록 (5박스 경고 제외)');
  }
  form.addEventListener('input',preview);
  form.addEventListener('invalid',e=>{const d=e.target.closest('details');if(d)d.open=true},true);

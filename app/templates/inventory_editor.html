@@ -3,7 +3,7 @@
  {% set il=inventory_link %}
  {% set suggestion=raw.suggestion %}
  {% if inventory.active and il %}
- <p class="note">재고 사용 중 · {{il.unit}} · 1박스 = {{il.box|num}} {{il.unit}} · stock {{il.alias}}<br>운영 중인 품목의 단위·사용 여부는 기존 이력 보호를 위해 변경할 수 없습니다.</p>
+ <p class="note">재고 사용 중 · {{il.unit}} · {% if il.box %}1박스 = {{il.box|num}} {{il.unit}}{% else %}박스 규격 미등록{% endif %} · stock {{il.alias}}<br>운영 중인 품목의 단위·사용 여부는 기존 이력 보호를 위해 변경할 수 없습니다.</p>
  {% else %}
  <h3>재고관리 · {{'사용' if il else '미사용'}}</h3>
  <p class="muted">원물 정보 변경 시 먼저 원물 저장을 눌러 주세요.</p>
@@ -20,11 +20,11 @@
    <div id="inventory-opening-field"><label>기초재고</label><input name="opening" type="number" step="any" min="0" value="{{il.initialQty if il and il.initialQty is defined else ''}}" placeholder="없으면 0"></div>
   </div>
   <p id="stock-basis"></p>
-  <details id="exceptions" {% if not il and (not suggestion or not suggestion.box) %}open{% endif %}><summary>예외 환산 · stock 이름 수정</summary><div class="inventory-fields">
+  <details id="exceptions" {% if not il and not suggestion %}open{% endif %}><summary>예외 환산 · stock 이름 수정</summary><div class="inventory-fields">
    <div><label>stock 연결명</label><input name="stock_name" value="{{il.alias if il else raw.name}}" required></div>
    <div><label>재고 단위</label><input name="stock_unit" list="units" value="{{il.unit if il else suggestion.unit if suggestion else raw.unit or ''}}" required></div>
    <div><label>재고단위당 수량</label><input name="quantity_per_stock" type="number" step="any" min="0.00000001" value="{{il.quantityPerStockUI if il else suggestion.divisor if suggestion else ''}}" required></div>
-   <div><label>박스당 수량</label><input name="box" type="number" step="any" min="0.00000001" value="{{il.box if il else suggestion.box if suggestion and suggestion.box is not none else ''}}" placeholder="실제 박스 규격" required></div>
+   <div><label>박스당 수량 (선택)</label><input name="box" type="number" step="any" min="0.00000001" value="{{(il.box or '') if il else (suggestion.box or '') if suggestion else ''}}" placeholder="미입력 시 5박스 경고 제외"></div>
   </div></details>
   <p class="muted" id="inventory-opening-help">{% if inventory.active %}작업일 입고·주문 반영 전 기초재고를 입력합니다.{% else %}기존 시트 품목을 연결하면 12.28 실사 수량을 그대로 사용합니다. 신규 품목의 기초재고는 직접 입력하세요.{% endif %}</p>
   <p class="muted">재고 수량 = 매입 기록수량 ÷ 재고단위당 수량. 시트와 stock의 실제 단위가 일치해야 합니다.</p>

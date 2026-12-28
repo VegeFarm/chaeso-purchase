@@ -8,9 +8,9 @@
  <p class="note">재고 시작 전입니다. 연결된 기존 시트 품목은 12.28 실사 수량으로 12.29부터 시작합니다. 음수는 0으로 이월합니다. 미연결 품목은 재고와 주문 집계에서 보류됩니다.</p>
  <form class="inventory-setup-actions" method="post" action="/materials/inventory/start">{{token()}}<input type="hidden" name="version" value="{{inventory.version}}"><input type="hidden" name="work_date" value="{{inventory.date}}">
   <label><input type="checkbox" name="confirm" value="yes" required> 실제 시트·stock 단위와 기초재고를 확인했습니다.</label>
-  <button class="alt" name="operation" value="masterSuggest">같은 이름·단위 찾기</button><button name="operation" value="masterActivate" {% if not inventory_links %}disabled{% endif %}>12.29 재고 시작</button>
+  <button class="alt" name="operation" value="masterSuggest" formnovalidate>미연결 품목 자동 연결</button><button name="operation" value="masterActivate" {% if not inventory_links %}disabled{% endif %}>12.29 재고 시작</button>
  </form>
- <p class="muted">같은 이름의 원물 중 박스당 수량까지 확인되는 품목만 일괄 연결합니다. 나머지는 아래 원물 목록에서 수정을 눌러 입력하세요. 저장된 설정은 덮어쓰지 않습니다.</p>
+ <p class="muted">기록단위가 있는 동명 원물을 연결합니다. 박스 규격이 없으면 5박스 경고만 제외합니다. 시작 전 시트와 stock 단위를 대조하세요. 저장된 설정은 덮어쓰지 않습니다.</p>
  {% endif %}
  {% if inventory_links %}<details><summary>연결된 품목과 단위 확인</summary><div class="scroll"><table><thead><tr><th>시트 품목</th><th>재고 단위</th><th>stock 이름</th>{% if not inventory.active %}<th>기초재고</th>{% endif %}</tr></thead><tbody>
  {% for x in inventory_links.values() %}<tr><td><a href="?edit={{x.id}}">{{x.name}}</a></td><td>{{x.unit}}</td><td>{{x.alias}}</td>{% if not inventory.active %}<td>{{([0,inventory_seeds[x.name].balance]|max if x.name in inventory_seeds else x.initialQty)|num}} {{x.unit}}</td>{% endif %}</tr>{% endfor %}

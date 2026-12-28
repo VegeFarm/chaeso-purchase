@@ -307,7 +307,7 @@ def inventory_material_save(req:Request,version:str=Form(...),work_date:str=Form
 def inventory_material_start(req:Request,version:str=Form(...),work_date:str=Form(...),operation:str=Form(...),confirm:str=Form('')):
     if not inv.ENABLED:raise HTTPException(404)
     try:
-        if confirm!='yes' or operation not in ('masterSuggest','masterActivate'):
+        if (operation=='masterActivate' and confirm!='yes') or operation not in ('masterSuggest','masterActivate'):
             raise ValueError('기초재고 및 단위를 확인해 주세요.')
         inv.master_write(operation,{'version':version,'date':work_date,'requestId':str(uuid4())})
         return go('/inventory/today' if operation=='masterActivate' else '/materials#inventory-management')
