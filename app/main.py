@@ -104,7 +104,7 @@ def inventory_view(req:Request,view:str):
 @app.get('/inventory/frame/{asset:path}',dependencies=[Depends(auth)])
 def inventory_frame(asset:str):
     if not inv.ENABLED:raise HTTPException(404)
-    if asset not in ('','app.js','inventory-trend.js','inventory-trend.css'):raise HTTPException(404)
+    if asset not in ('','app.js','inventory-trend.js','inventory-trend.css','count-editor.js','count-editor.css'):raise HTTPException(404)
     try:
         r=inv.request('/'+asset)
     except inv.InventoryUnavailable as exc:
@@ -377,12 +377,15 @@ def rule_page(req:Request,original:str='',source_unit:str='',mid:int=0,repair:in
     focus=next((r for r in rs if r['id']==repair or (not repair and original and key(original)==key(r['original']))),None)
     return page(req,'rules',focus=focus,ms=ms,rs=rs,original=original,source_unit=source_unit,mid=mid,repair=repair,**extra)
 @app.post('/rules',dependencies=[Depends(auth),Depends(csrf)])
-def rule_save(req:Request,original:str=Form(...),material_id:int=Form(...),source_unit:str=Form(''),multiplier:str=Form(...),use:str=Form(...),replace:str=Form(''),shared_json:str=Form(''),shared_before:str=Form('')):
+def rule_save(req:Request,original:str=Form(...),material_id:int=Form(...),source_unit:str=Form(''),multiplier:str=Form(...),use:str=Form(...),replace:str=Form(''),shared_json:str=Form(''),shared_before:str=Form(''),box_mode:str=Form('')):
     try:
         with engine.begin() as c:
             serialize(c)
-            save_rule(c,original,material_id,source_unit,multiplier,active(use),replace=='yes')
             common.save(c,material_id,shared_json,shared_before)
+            enabled=active(use)
+            if enabled:
+                multiplier=common.purchase_multiplier(c,material_id,source_unit,multiplier,box_mode)
+            save_rule(c,original,material_id,source_unit,multiplier,enabled,replace=='yes')
         return go('/rules')
     except Exception as e:return err(req,e)
 @app.get('/rules/transfer',dependencies=[Depends(auth)])

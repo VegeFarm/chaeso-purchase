@@ -233,6 +233,84 @@ test('보류 품목 및 신규 품목을 운영 중 추가',async t=>{
  });
 });
 
+test('재고수정 전용 목록과 남은수량 저장',async t=>{
+ db.exec(`DELETE FROM cf_inventory_head; DELETE FROM cf_inventory_days; DELETE FROM cf_inventory_events; DELETE FROM cf_inventory_outbox;
+ DELETE FROM purchase_records; DELETE FROM purchase_lines; DELETE FROM purchase_slips;`);
+ const rows=seed.map((s,i)=>[0,5,12].includes(i)?{id:i+1,name:s.name,unit:'kg',box:1,factor:i?1:.1}:{name:s.name});
+ await post('setup',{rows});await post('setup',{rows:(await state()).setup,activate:true});
+ const save=fields=>post('edit',{countEditor:true,...fields});
+ const item={id:30,name:'신규 채소',alias:'신규 채소',unit:'kg',quantityPerStock:1,opening:0};
+ const initial=(await state()).countLayout;
+ const verifyResponse=async result=>{
+  const d=await state();
+  for(const k of ['version','countLayout','adjustments','journal'])assert.deepEqual(result[k],d[k],k);
+  return d;
+ };
+ await t.test('저장 전 기존 DB에 기본 33개 표시 · 신규 재고는 자동 추가하지 않음',async()=>{
+  assert.deepEqual(initial,('고수 공심채 그린빈 당귀잎 딜 라디치오 적환 로즈마리 로케트 모듬쌈 바질 로즈잎 비타민 쌈샐러리 쌈배추 애플민트 와일드 잎로메인 적겨자 적근대 적양파 적치커리 청경채 청치커리 케일 타임 통로메인 향나물 뉴그린 처빌 차이브 세이지 시금치').split(' '));
+  assert.deepEqual((await state()).countDefaults,initial);
+  await assert.rejects(save({countLayout:[item.name]}),/등록된 품목/);
+  await post('masterSave',{item});
+  assert.deepEqual((await state()).countLayout,initial);
+ });
+ await t.test('목록만 저장하면 변경 이력·실사·시트 불변, 중복 요청과 버전 충돌 보호',async()=>{
+  const countLayout=['적환',item.name,'고수','쌈배추','딜'];
+  const before=await state(),request=await cmd('edit',{countEditor:true,countLayout});
+  const result=await handle('edit',request),after=await verifyResponse(result);
+  assert.equal(result.batch,undefined);assert.deepEqual(after.countLayout,countLayout);
+  assert.notEqual(after.version,before.version);
+  for(const k of ['items','setup','openings','orders','journal','adjustments','serial','sheet'])assert.deepEqual(after[k],before[k],k);
+  assert.deepEqual(await handle('edit',request),{ok:true,duplicate:true});
+  await assert.rejects(handle('edit',{...request,requestId:randomUUID(),countLayout:[]}),/바뀌었습니다/);
+  assert.equal((await state()).version,after.version);
+ });
+ await t.test('기본 이름·재고표 별칭 중복과 잘못된 입력 거절',async()=>{
+  const before=await state();
+  for(const countLayout of [null,{},'고수',[1],[' '],['<고수>'],['임의 상품'],['고수',' 고수 '],['적환','래디쉬'],['쌈추','쌈배추']]){
+   await assert.rejects(save({countLayout}),{status:409});
+  }
+  for(const row of [{wave0:'1'},{opening:'1',remainingRaw:'32'},{remainingRaw:'1',remainingDelta:3},{remainingRaw:true},{remainingRaw:'  '}]){
+   await assert.rejects(save({countLayout:[],draft:{1:row}}),/남은수량만/);
+  }
+  await assert.rejects(save({draft:{5:{remainingRaw:'1'}}}),/품목 오류/);
+  assert.equal((await state()).version,before.version);
+ });
+ await t.test('목록·수량 동시 저장은 전체 성공 또는 전체 취소, 기존 주문 및 원본 보존',async()=>{
+  await post('register',reg(0,true,2));
+  const before=await state(),countLayout=[item.name,'고수','적환','쌈배추'];
+  const draft={1:{remainingRaw:'-0.25'},6:{remainingRaw:1.25}};
+  await assert.rejects(save({countLayout,draft}),/5박스/);
+  assert.deepEqual((await state()).countLayout,before.countLayout);
+  assert.equal((await first()).remaining,28);
+  const result=await save({countLayout,draft,confirmed:true}),after=await verifyResponse(result);
+  assert.deepEqual(after.countLayout,countLayout);
+  assert.equal((await first()).remaining,-.25);
+  assert.equal((await handle('stock')).rows.find(p=>p.name==='래디쉬').remaining,1.25);
+  assert.equal(after.journal.length,before.journal.length+1);
+  for(const k of ['openings','orders','sheet','purchaseRecords'])assert.deepEqual(after[k],before[k],k);
+  await post('undo',{id:result.batch});
+  assert.equal((await first()).remaining,28);assert.deepEqual((await state()).countLayout,countLayout);
+  const updated=await save({draft:{1:{remainingRaw:'27.75'}}});
+  await verifyResponse(updated);
+  assert.equal((await first()).remaining,27.75);
+ });
+ await t.test('기존 배치의 미사용 품목 유지 · 전체 삭제 및 이월 · 삭제한 기본 품목 복원',async()=>{
+  await post('masterSave',{manage:true,disable:true,item});
+  const countLayout=['딜',item.name];
+  await save({countLayout});
+  assert.deepEqual((await state()).countLayout,countLayout);
+  await save({countLayout:[]});
+  await assert.rejects(save({countLayout}),/등록된 품목/);
+  await post('close');
+  const after=await state();
+  assert.deepEqual(after.countLayout,[]);assert.deepEqual(after.countDefaults,initial);
+  assert.equal((await first()).opening,27.75);
+  const normal=await post('edit',{countLayout:['딜']});
+  assert.deepEqual(Object.keys(normal).sort(),['batch','ok']);
+  assert.deepEqual((await state()).countLayout,['딜']);
+ });
+});
+
 test('매입 원물 자동 설정, 정확한 나눗셈 및 운영 변경 감지',async t=>{
  db.exec(`DELETE FROM cf_inventory_head; DELETE FROM cf_inventory_days; DELETE FROM cf_inventory_events; DELETE FROM cf_inventory_outbox;
  DELETE FROM purchase_records; DELETE FROM purchase_lines; DELETE FROM purchase_slips;

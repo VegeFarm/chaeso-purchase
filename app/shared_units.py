@@ -8,7 +8,7 @@ from pathlib import Path
 from fractions import Fraction
 from sqlalchemy import select, insert, update, text, inspect
 from .db import shared_units, materials, rules
-from .domain import key, unit, log
+from .domain import key, unit, log, number
 
 ENABLED = os.getenv('SHARED_RULES_ENABLED','1') != '0'
 COUNTS = ('팩','개','박스','통','단','봉')
@@ -183,6 +183,30 @@ def save(c,mid,raw,before):
     m=c.execute(select(materials).where(materials.c.id==mid)).mappings().one()
     write_config(c,m,clean_config(m,json.loads(raw)))
     stock_payload(c) # reject ambiguous stock aliases before committing
+
+def purchase_multiplier(c,mid,source,value,mode):
+    """Validate the form's suggested box count against the saved equation.
+
+    This runs only on rule save. Registered purchases and other suppliers'
+    multipliers stay unchanged. A supplier override can also be exactly one.
+    """
+    if mode not in ('', 'auto', 'manual'):
+        raise ValueError('환산수량 적용 방식을 확인하세요.')
+    if not ENABLED or mode == 'manual' or unit(source) != 'BOX':
+        return value
+    entered = number(value, True)
+    row = c.execute(select(materials.c.unit,shared_units.c.config)
+                    .join(shared_units).where(materials.c.id==mid)).first()
+    count = None
+    if row:
+        record = count_label(row.unit)
+        count = next((D(str(link['amount'])) for link in json.loads(row.config).get('links', [])
+                      if link['from']=='박스' and link['to']==record), None)
+    if mode == 'auto' and entered != count:
+        raise ValueError('박스 환산 기준이 변경되었습니다. 새로고침 후 환산수량을 확인하세요.')
+    # When the form sends the default 1 without an explicit mode, use only
+    # a direct count link. Weights, display units and indirect links are not evidence.
+    return count if count is not None and entered == ONE else entered
 
 def refresh_box(c,mid):
     cfg=configs(c).get(str(mid))

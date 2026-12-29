@@ -7,7 +7,8 @@ function reply(res,status,body,type='application/json; charset=utf-8'){
  res.writeHead(status,{'Cache-Control':'no-store','Content-Type':type,'X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','Content-Security-Policy':"default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; object-src 'none'"});
  res.end(typeof body==='string'?body:JSON.stringify(body))
 }
-const files={'/':'index.html','/app.js':'app.js','/inventory-trend.js':'inventory-trend.js','/inventory-trend.css':'inventory-trend.css'};
+const files={'/':'index.html','/app.js':'app.js','/inventory-trend.js':'inventory-trend.js','/inventory-trend.css':'inventory-trend.css',
+ '/count-editor.js':'count-editor.js','/count-editor.css':'count-editor.css'};
 async function serve(req,res){
  try{
   const url=new URL(req.url,'http://localhost'),path=url.pathname;

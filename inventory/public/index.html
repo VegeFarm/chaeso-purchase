@@ -158,7 +158,9 @@ button:disabled{opacity:.45;cursor:not-allowed}
 .table-extra,.order-item{display:flex;align-items:center;gap:8px}.table-extra{margin-left:auto}
 #short-txt[hidden]{display:none!important}.order-item{border-bottom:1px solid #eee;padding:5px}.order-item strong{margin-right:auto}
 .reset-list{display:grid;gap:10px}.reset-list label{background:#f5f8f6;padding:10px;cursor:pointer}.reset-list input{width:auto}
-</style></head>
+</style>
+<link rel="stylesheet" href="./count-editor.css">
+</head>
 <body>
 <aside class="sidebar" id="sidebar" aria-label="주요 메뉴">
 <a class="brand" href="#overview" aria-label="채소팜 오늘 현황"><span class="brand-mark" data-icon="sprout"></span><span><strong>채소팜</strong><small>운영 관리</small></span></a>
@@ -179,4 +181,5 @@ button:disabled{opacity:.45;cursor:not-allowed}
 <dialog class="modal" id="modal"><div class="modal-head"><h2 id="modal-title"></h2><button class="close" id="modal-close" aria-label="창 닫기"><span data-icon="x"></span></button></div><div class="modal-body" id="modal-body"></div><div class="modal-foot" id="modal-foot"></div></dialog>
 <div class="toast" id="toast" role="status" hidden></div>
 <script src="./inventory-trend.js"></script>
+<script src="./count-editor.js"></script>
 <script src="./app.js"></script></body></html>

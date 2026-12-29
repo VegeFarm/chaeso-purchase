@@ -67,3 +67,33 @@ def test_missing_record_link_and_contradictory_weights():
     with pytest.raises(ValueError):config('kg','개',[('박스','개',30)])
     with pytest.raises(ValueError):config('BOX','박스',[('박스','팩',9)],4000,{'팩':500})
     with pytest.raises(ValueError):config('BOX','개',[])
+
+def test_box_purchase_sync_and_supplier_exceptions(monkeypatch):
+    from sqlalchemy import create_engine
+    from app.db import m
+    from app.domain import add_material, save_rule, resolve_rule
+    monkeypatch.setattr(sh, 'ENABLED', True)
+    engine = create_engine('sqlite://')
+    m.create_all(engine)
+    with engine.begin() as c:
+        mid = add_material(c, '삼색파프리카', '봉', 'BOX', 13)
+        cfg = config('봉','봉',[('박스','봉',13)])
+        sh.write_config(c, {'id':mid}, cfg)
+        factor = sh.purchase_multiplier(c,mid,'BOX','1','')
+        assert factor == sh.purchase_multiplier(c,mid,'박스','13','auto') == 13
+        save_rule(c, '삼색파프리카', mid, 'BOX', factor, True)
+        rule = c.execute(sh.select(sh.rules)).mappings().one()
+        for boxes, bags in [(1,13), (5,65), (10,130)]:
+            result = resolve_rule(dict(quantity=boxes, unit='BOX'),rule,'삼색파프리카')
+            assert result['converted_quantity'] == bags
+            assert result['converted_quantity'] / Decimal(str(cfg['divisor'])) == bags
+        for n in (1,8):
+            assert sh.purchase_multiplier(c,mid,'BOX',n,'manual') == n
+        assert sh.purchase_multiplier(c,mid,'EA',1,'') == 1
+        with pytest.raises(ValueError,match='변경'):
+            sh.purchase_multiplier(c,mid,'BOX',14,'auto')
+        # A box already recorded as BOX is converted only by the stock equation.
+        other = add_material(c, '박스기록', 'BOX')
+        sh.write_config(c, {'id':other}, config('BOX','봉',[('박스','봉',13)]))
+        assert sh.purchase_multiplier(c,other,'BOX',1,'') == 1
+    engine.dispose()

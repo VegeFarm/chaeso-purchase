@@ -35,6 +35,9 @@ html:has(#edit.editor[open]){overflow:hidden;scrollbar-gutter:stable}
 #shared-fields [data-remove]:hover{color:#a33620;background:#fff5ef;border-color:#eccdc2}
 #shared-fields .muted{display:block;margin-top:7px}
 #shared-fields .rule-row.invalid :is(input,select){border-color:#cc8859}
+.shared-editor #purchase-sync{display:flex;gap:7px;align-items:center;justify-content:space-between;border-radius:7px;padding:6px 9px;font-size:13px;color:#146144;background:#eaf7ef;line-height:1.5}
+.shared-editor #purchase-sync.manual{color:#945011;background:#fff5e9}
+.shared-editor #purchase-sync button{min-height:26px;font-size:12px;color:inherit;border:1px solid currentColor;background:white;padding:4px 8px;white-space:nowrap;align-self:center}
 .shared-editor .preview{gap:6px}
 .shared-editor .preview :is(h2,p){margin:0}
 .shared-editor .preview .pair{overflow-wrap:anywhere}
@@ -64,7 +67,7 @@ html:has(#edit.editor[open]){overflow:hidden;scrollbar-gutter:stable}
 }
 </style>
 <script id="shared-config" type="application/json">{{shared_config|tojson}}</script>
-<script src="/static/shared-rules.js?v=split-units-1" defer></script>
+<script src="/static/shared-rules.js?v=box-count-2" defer></script>
 {% endif %}
 <div class="vhead"><div><h1>{{'원물관리' if mat else '상품 환산관리'}}</h1>
 <p class="muted">{{'평균단가를 계산할 단위와 매입량을 보여줄 단위를 정합니다.' if mat else '명세서에 적힌 품명을 원물과 연결하고 매입수량과 주문수량을 환산합니다.'}}</p></div>
@@ -89,6 +92,10 @@ html:has(#edit.editor[open]){overflow:hidden;scrollbar-gutter:stable}
 <div><label>연결 원물</label>{{picker(ms,'material_id',focus.material_id if focus else mid)}}</div>
 <div><label>원본단위</label><input name="source_unit" list="units" value="{{focus.unit if focus else source_unit}}" placeholder="제한 없음"></div>
 <div><label data-factor>환산수량</label><input name="multiplier" inputmode="decimal" value="{{focus.multiplier|num if focus else 1}}" required></div>
+{% if shared %}
+<input type="hidden" name="box_mode" value="">
+<small id="purchase-sync" hidden><span aria-live="polite"></span><button type="button"></button></small>
+{% endif %}
 <div><label>사용 여부</label><select name="use"><option>사용</option><option {{'selected' if focus and not focus.active}}>미사용</option></select></div>
 {% if shared %}
 <input type="hidden" name="shared_json" hidden><input type="hidden" name="shared_before" hidden>
@@ -129,7 +136,7 @@ html:has(#edit.editor[open]){overflow:hidden;scrollbar-gutter:stable}
 {% endif %}
 {% endif %}
 <button>{{'원물 저장' if mat else '저장'}}</button></form></div>
-<div class="preview"><h2>미리보기</h2><div data-result aria-live="polite"></div>{% if shared %}<div id="shared-preview" aria-live="polite" hidden></div><p class="muted">변경한 규격은 이후 주문에 적용됩니다. 기존 재고의 단위가 바뀌면 재고 상품관리에서 적용해 주세요.</p>{% endif %}</div></div></dialog>
+<div class="preview"><h2>미리보기</h2><div data-result aria-live="polite"></div>{% if shared %}<div id="shared-preview" aria-live="polite" hidden></div><p class="muted">저장 후 새로 등록하는 매입과 주문에 적용됩니다. 기존 재고의 단위가 바뀌면 재고 상품관리에서 적용해 주세요.</p>{% endif %}</div></div></dialog>
 
 <section class="settings-list" data-table-search><input type="search" class="searchbox" data-row-search placeholder="{{'상품명 검색' if mat else '원본품명 또는 연결 원물 검색'}}"><p data-row-status hidden>검색 결과 없음</p>
 <div class="settings-table-scroll"><table class="{{'materials-table' if mat}}"><thead><tr>{% for h in (['표시될 상품명','기록단위','매입량 표시단위','표시단위당 수량','관리'] if mat else ['원본품명','연결 원물','원본단위','환산수량'] + (['재고 기준','추가 환산'] if shared else []) + ['상태','관리']) %}<th>{{h}}</th>{% endfor %}</tr></thead><tbody>

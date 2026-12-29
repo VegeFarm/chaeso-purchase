@@ -1,0 +1,106 @@
+/* Same-page stock hints and the independent physical count list. */
+#stock-tooltip {
+  position:fixed; z-index:120; pointer-events:none; max-width:min(320px,calc(100vw - 20px));
+  padding:6px 11px; border-radius:8px; background:#144e39; color:white;
+  font-size:13px; line-height:1.45; font-weight:600; overflow-wrap:anywhere;
+  box-shadow:0 3px 11px #12372d29; font-variant-numeric:tabular-nums
+}
+body:has(#count-editor[open]) { overflow:hidden }
+#count-editor {
+  --ce-accent:#176449; --ce-muted:#687972;
+  --ce-cols:63px minmax(85px,1fr) 171px 114px;
+  width:min(572px,calc(100vw - 22px)); max-width:none;
+  max-height:min(860px,94vh); max-height:min(860px,94dvh,var(--ce-viewport,94dvh));
+  border:0; border-radius:16px; padding:0; color:var(--ink);
+  background:white; overflow:hidden; box-shadow:0 15px 54px #112e2336;
+  font-size:14px; line-height:1.4; font-variant-numeric:tabular-nums
+}
+#count-editor[open] {display:flex; flex-direction:column}
+#count-editor::backdrop {background:#112f2566}
+#count-editor :focus-visible {outline:2px solid #2e8969; outline-offset:1px}
+#count-editor .ce-top, .ce-foot, .ce-add {display:flex; align-items:center; gap:10px; flex:none}
+#count-editor .ce-top {padding:17px 17px 11px 22px}
+#count-editor h2 {margin:0; font-weight:700; font-size:21px; letter-spacing:-.7px}
+#count-date {color:var(--ce-muted); font-size:13px}
+#count-close {margin-left:auto}
+.ce-add {padding:0 21px 16px}
+#count-editor .btn, #count-add-select {min-height:38px; height:38px; padding:6px 12px; font-size:14px}
+#count-add-select {min-width:0; flex:1; border:1px solid #d1ded7; border-radius:8px; background:white}
+#count-add {color:var(--ce-accent); border-color:#a3c8b5}
+#count-editor .ce-grid {
+  display:grid; grid-template-columns:var(--ce-cols); align-items:center;
+  gap:6px; padding-inline:14px; flex:none
+}
+#count-editor .ce-head {
+  height:35px; font-size:13px; font-weight:600; color:#456156;
+  background:#f0f6f3; border-block:1px solid #dce7e1
+}
+.ce-head span:not(:nth-child(2)) {text-align:center}
+#count-list {overflow-y:auto; min-height:0; overscroll-behavior:contain; overflow-anchor:none}
+#count-editor .ce-row {min-height:49px; border-bottom:1px solid #e9eeeb; padding-block:6px}
+#count-editor .ce-row:hover {background:#f9fbfa}
+.ce-row .ce-name {font-weight:600; overflow-wrap:anywhere; font-size:15px}
+.ce-row small {display:block; font-size:11px; font-weight:400; color:var(--ce-muted)}
+#count-editor .ce-row.ce-edited {background:#edf8f1; box-shadow:inset 3px 0 #28815b}
+#count-editor .ce-row.ce-missing {color:#84918b; background:#f9faf9}
+.ce-position, .ce-number, .ce-manage {display:flex; align-items:center; justify-content:center}
+.ce-position {justify-content:flex-start; color:#788981; gap:2px}
+.ce-no {font-size:12px; text-align:center; min-width:18px}
+.ce-grip {display:grid; place-items:center; cursor:grab; touch-action:none; user-select:none; width:30px; height:33px}
+.ce-grip .icon {width:18px; height:18px; stroke-width:1.1}
+#count-editor .ce-row.ce-dragging {background:#e2f3e9; box-shadow:inset 0 0 0 2px #72ac8f}
+.ce-dragging .ce-grip {cursor:grabbing}
+.ce-number {position:relative; gap:8px; min-width:0}
+.ce-number span {width:33px; font-size:13px; color:var(--ce-muted); overflow-wrap:anywhere}
+.ce-number input {
+  border:1px solid #d0ded6; min-width:0; width:113px; height:34px; padding:5px 9px;
+  border-radius:7px; font-size:15px; font-weight:600; background:white; text-align:right
+}
+.ce-number input.ce-negative {color:#b92f23}
+.ce-number input:disabled {background:#eef1ef; color:#697773; border-color:#e5eae7; opacity:1}
+.ce-number input::placeholder {color:#77857f; text-align:center; font-size:13px; font-weight:400}
+.ce-number input[aria-invalid="true"] {border-color:#ba4032; background:#fff4ef}
+.ce-edited .ce-number input {border-color:#54a77d; color:#15583e}
+.ce-number small {position:absolute; bottom:-1px; right:4px; font-size:10px}
+.ce-pending .ce-number {padding-bottom:10px}
+.ce-manage {gap:2px}
+#count-editor .ce-icon {
+  flex:none; display:inline-grid; place-items:center; width:32px; height:32px;
+  padding:0; border-radius:7px; color:#536c61
+}
+.ce-icon .icon {width:17px; height:17px}
+#count-editor .ce-icon:not(:disabled):hover {background:#deeee5; color:#10543c}
+#count-editor [data-count-remove] {margin-left:4px; color:#818f89}
+#count-editor [data-count-remove]:hover {background:#ffede9; color:#b03423}
+#count-editor .ce-icon:disabled {opacity:.22}
+#count-info {padding:10px 20px; color:#52635c; background:#f7f9f8; border-top:1px solid #e1e9e4; font-size:12px; overflow-wrap:anywhere}
+#count-info.ce-error {color:#ae291e; background:#fff1eb; font-weight:600}
+.ce-foot {border-top:1px solid #e0e8e3; padding:13px 20px}
+#count-summary {margin-right:auto; font-size:13px; font-weight:600; color:var(--ce-accent)}
+.ce-empty {padding:38px 10px; text-align:center; color:#647a6e}
+@media(max-width:530px) {
+  #count-editor {--ce-cols:42px minmax(60px,1fr) minmax(92px,31%) 86px}
+  #count-editor .ce-grid {padding-inline:6px; gap:3px}
+  #count-editor .ce-top {padding:12px 10px 8px 14px}
+  #count-editor .ce-add, #count-editor .ce-foot {padding:10px 12px; gap:7px}
+  #count-editor .ce-add {padding-top:2px}
+  #count-editor .ce-icon {width:27px; height:34px}
+  #count-editor [data-count-remove], .ce-manage, .ce-position {margin:0; gap:0}
+  #count-editor .ce-grip {width:23px}
+  .ce-row .ce-name {font-size:14px}
+  .ce-number {gap:3px}
+  .ce-number span {max-width:24px; font-size:12px}
+  .ce-number input {padding:4px; flex:1; font-size:16px}
+  #count-editor .btn {padding:6px 9px; font-size:13px}
+  #count-info {padding:8px 12px}
+  #count-summary {font-size:12px}
+}
+@media(max-width:325px) {
+  #count-editor {--ce-cols:23px minmax(50px,1fr) minmax(84px,30%) 81px}
+  #count-editor .ce-head span:first-child {font-size:11px}
+  .ce-no {display:none}
+}
+@media(max-height:500px) {
+  #count-editor .ce-top, #count-editor .ce-foot, #count-editor .ce-add, #count-info {padding-block:4px}
+}
+@media print {#count-editor, #stock-tooltip {display:none!important}}

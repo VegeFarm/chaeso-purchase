@@ -5,6 +5,14 @@ const seed=require('./seed.json');
 const {createHash}=require('node:crypto');
 const hash=v=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
 const start='2026-12-29',base='2026-12-28';
+// The count dialog is a separate, manually curated list. It can include
+// placeholders before registration and can be emptied without resetting it.
+const DEFAULT_COUNT_LAYOUT=Object.freeze([
+ '고수','공심채','그린빈','당귀잎','딜','라디치오','적환','로즈마리','로케트','모듬쌈','바질',
+ '로즈잎','비타민','쌈샐러리','쌈배추','애플민트','와일드','잎로메인','적겨자','적근대',
+ '적양파','적치커리','청경채','청치커리','케일','타임','통로메인','향나물','뉴그린','처빌',
+ '차이브','세이지','시금치'
+]);
 const today=()=>new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Seoul'}).format(new Date());
 function requireThat(ok,msg){if(!ok)throw Object.assign(Error(msg),{status:409})}
 function number(v,positive=false){
@@ -165,8 +173,11 @@ async function load(q){
  for(const r of current)if(ids.includes(r.raw_material_id)&&(!r.line_id||r.legacy||!r.quantity))blockers.push('입고 확인 필요 · 매입기록 #'+r.record_id);
  if(pending.length)blockers.push('매입 미처리 '+pending.length+'건 · '+pending.slice(0,6).map(x=>x.original).join(', '));
  const sheet=await q('SELECT id,attempts,problem FROM cf_inventory_outbox ORDER BY id');
- const version=hash([head.revision,materials,purchaseRecords,pending,sharedRequired,[...shared]]);
- const data={...head,version,materials,sharedRequired,unitChanges,purchaseRecords,receiptLinks,items,dates,blockers,mappingNotices,outside,sheet,seed,now:today()};
+ // A count edit changes only the head. Hash the original purchase snapshot
+ // with its new revision so concurrent external changes still cause conflicts.
+ const currentVersion=()=>hash([head.revision,materials,purchaseRecords,pending,sharedRequired,[...shared]]);
+ const data={...head,countLayout:head.countLayout??[...DEFAULT_COUNT_LAYOUT],countDefaults:DEFAULT_COUNT_LAYOUT,
+  version:currentVersion(),materials,sharedRequired,unitChanges,purchaseRecords,receiptLinks,items,dates,blockers,mappingNotices,outside,sheet,seed,now:today()};
  data.past=Object.fromEntries(dates.map(x=>[x.fromDate,dayHash(purchaseRecords.filter(r=>Object.hasOwn(x.totals,r.raw_material_id)),x.fromDate)]));
  data.drift=dates.filter(x=>data.past[x.fromDate]!==head.accepted?.[x.fromDate]).map(x=>x.fromDate);
  data.autoEnabled=process.env.INVENTORY_AUTO_CLOSE!=='0';
@@ -178,7 +189,7 @@ async function load(q){
  }
  const calc=create(data,true);
  if(head.active)for(const p of items)if(calc.netPosition(p).sourceIssue)blockers.push(p.name+' 전표 변경 영향 · 기존 조정 취소 필요');
- return {data,head,calc}
+ return {data,head,calc,currentVersion}
 }
 // Legacy settings are interpreted in their original direction, without changing
 // their arithmetic. The displayed reciprocal is only a UI view of that setting.
@@ -420,10 +431,36 @@ function register(head,d,c,a){
  }
  return c.addBatch({title:'stock '+(a.w+1)+'차 · '+(a.add?'누적':'대체'),w:a.w,add:a.add,lines,ignored,source:a.source,requestId:a.requestId})
 }
+function validateCountLayout(d,rows){
+ requireThat(Array.isArray(rows),'재고수정 목록을 확인하세요.');
+ // Preserve existing rows even if a previously active product was disabled.
+ const allowed=new Set([...DEFAULT_COUNT_LAYOUT,...d.countLayout,...d.items.map(p=>p.name)]);
+ const seen=new Set();
+ return rows.map(raw=>{
+  const name=text(raw);
+  requireThat(allowed.has(name),name+' · 재고표에 등록된 품목만 추가할 수 있습니다.');
+  const display=name==='래디쉬'?'적환':name==='쌈추'?'쌈배추':name;
+  requireThat(!seen.has(key(display)),display+' · 재고수정 목록에 중복된 품목입니다.');
+  seen.add(key(display));
+  return display;
+ });
+}
 function edit(head,d,c,a){
- requireThat(a.draft&&typeof a.draft==='object','수정 내역 필요');
+ if(Object.hasOwn(a,'countLayout')){
+  head.countLayout=validateCountLayout(d,a.countLayout);
+  // Layout-only writes share version and retry protection with edits but
+  // never produce a stock adjustment, a journal batch, or a sheet job.
+  if(!Object.hasOwn(a,'draft'))return;
+ }
+ requireThat(a.draft&&typeof a.draft==='object'&&!Array.isArray(a.draft),'수정 내역 필요');
  for(const [id,x] of Object.entries(a.draft)){
   requireThat(d.items.some(p=>String(p.id)===id),'품목 오류');
+  requireThat(x&&typeof x==='object'&&!Array.isArray(x),'수정 내역을 확인하세요.');
+  if(a.countEditor===true){
+   requireThat(Object.keys(x).length===1&&Object.hasOwn(x,'remainingRaw')&&
+    ['string','number'].includes(typeof x.remainingRaw)&&String(x.remainingRaw).trim(),
+    '재고수정에서는 남은수량만 입력하세요.');
+  }
   for(const f of ['opening','incoming','wave0','wave1','wave2','remaining']) {
    const v=f==='remaining'?x.remainingRaw:x[f];
    if(v==null||v==='')continue;
@@ -469,7 +506,7 @@ async function handle(kind,a={},role='admin'){
    requireThat(row,'마감 기록 없음');return JSON.parse(row.body)
   }
   if(!local&&!['state','stock','masterState'].includes(kind))requireThat((await q('SELECT id FROM purchase_write_lock WHERE id=1 FOR SHARE')).length===1,'매입 DB 초기화 확인');
-  const {head,data:d,calc:c}=await load(q);
+  const {head,data:d,calc:c,currentVersion}=await load(q);
   if(scheduled){
    if(d.mappingNotices.length)requireThat(false,'원물 환산 변경 확인');
    a={date:head.date,version:d.version,requestId:'automatic-close-'+head.date};
@@ -585,7 +622,12 @@ async function handle(kind,a={},role='admin'){
   head.revision++;
   await q('INSERT INTO cf_inventory_head(id,body) VALUES(1,$1) ON CONFLICT(id) DO UPDATE SET body=excluded.body',[JSON.stringify(head)]);
   await q('INSERT INTO cf_inventory_events(key_id,day,kind,digest,body) VALUES($1,$2,$3,$4,$5)',[a.requestId,old,kind,digest,JSON.stringify({at:new Date().toISOString(),role,input:a,batch})]);
-  return {ok:true,batch:batch?.id}
+  const result={ok:true,batch:batch?.id};
+  if(kind==='edit'&&a.countEditor===true){
+   Object.assign(result,{version:currentVersion(),countLayout:head.countLayout??d.countLayout,
+    adjustments:head.adjustments,journal:head.journal});
+  }
+  return result;
  })
 }
 function dayHash(rows,day){return hash(rows.filter(r=>r.day===day).map(r=>[r.record_id,r.raw_material_id,r.quantity,r.amount,r.unit]))}
