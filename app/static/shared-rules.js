@@ -100,7 +100,7 @@
         const [from, amount, to] = controls(row).map(el => el.value.trim());
         return !from || !amount || !to || from === '박스' || to === '박스';
       }))) return;
-      suggestedBox = empty ? existing[0] : append().parentElement;
+      suggestedBox = empty ? existing[0] : append().closest('.rule-row');
       if (!empty) rows.prepend(suggestedBox);
     }
     const [from, amount, to] = controls(suggestedBox);
@@ -173,6 +173,24 @@
     }
     return ratios;
   }
+  // Change only the layout. Keep the input nodes and their serialization order
+  // intact, including manual overrides, partially entered rows and linked counts.
+  function layout(unit) {
+    const items = Array.from(rows.children);
+    const primary = unit === 'kg' ? null : items.find(row => {
+      const [from,,to] = controls(row);
+      return from.value === unit && ['g','kg'].includes(to.value);
+    }) || items.find(row => {
+      const [from,,to] = controls(row);
+      return from.value === unit || to.value === unit;
+    }) || items.find(row => !row.dataset.added && controls(row).some(el => !el.value));
+    const firstExtra = items.find(row => row !== primary);
+    for (const row of items) {
+      row.classList.toggle('primary', row === primary);
+      row.classList.toggle('extra-start', row === firstExtra);
+      row.setAttribute('aria-label', row === primary ? '재고 기준 환산식' : '추가 환산');
+    }
+  }
   function refresh(event) {
     if (material.value !== materialId) load(material.value);
     form.elements.shared_json.value = '';
@@ -187,11 +205,16 @@
     add.hidden = rows.hidden = !unit;
     preview.hidden = true;
     if (!unit) return;
+    // A kg basis needs no base equation. Reuse its empty placeholder on Add.
+    const blank = rows.childElementCount === 1 && controls(rows.firstElementChild).every(el => !el.value);
+    rows.hidden = unit === 'kg' && blank && !rows.firstElementChild.dataset.added;
+    layout(unit);
     for (const row of rows.children) {
       row.classList.remove('invalid');
-      row.querySelector('[data-remove]').disabled = rows.childElementCount === 1 && controls(row).every(el => !el.value);
+      row.querySelector('[data-remove]').disabled = blank && !row.dataset.added;
     }
-    add.disabled = rows.childElementCount >= 11 || Array.from(rows.children).some(row => controls(row).some(el => !el.value.trim()));
+    add.disabled = !rows.hidden && (rows.childElementCount >= 11 ||
+      Array.from(rows.children).some(row => controls(row).some(el => !el.value.trim())));
     preview.classList.remove('warntext');
     try {
       const {cfg, edges} = read(unit);
@@ -228,7 +251,12 @@
       preview.hidden = false;
     }
   }
-  add.onclick = () => { const source = append(); refresh(); source.focus(); };
+  add.onclick = () => {
+    const source = rows.hidden ? controls(rows.firstElementChild)[0] : append();
+    source.closest('.rule-row').dataset.added = 'true';
+    refresh();
+    source.focus();
+  };
   form.addEventListener('input', refresh);
   form.addEventListener('change', refresh);
   form.addEventListener('submit', e => {

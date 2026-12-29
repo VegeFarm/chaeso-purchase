@@ -1,0 +1,102 @@
+<style>
+.settings-help{margin:0 0 18px;background:#fff;border:1px solid #cfe3d9;border-radius:14px;line-height:1.65;word-break:keep-all;overflow-wrap:anywhere}
+.settings-help>summary{display:flex;align-items:center;gap:9px;list-style:none;padding:13px 20px;background:#eaf7f0;color:#15593f;border-radius:inherit;font-size:15px;scroll-margin-top:80px}
+.settings-help>summary::-webkit-details-marker{display:none}
+.settings-help>summary:hover{background:#def3e8}
+.settings-help>summary::after{content:"";width:7px;height:7px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:translateY(-2px) rotate(45deg)}
+.settings-help>summary span{margin-left:auto;font-size:13px;white-space:nowrap}
+.settings-help>summary span::before{content:"펼쳐보기"}
+.settings-help[open]>summary{border-radius:14px 14px 0 0}
+.settings-help[open]>summary span::before{content:"접기"}
+.settings-help[open]>summary::after{transform:translateY(2px) rotate(225deg)}
+.settings-help .help-body{padding:18px 22px 22px;max-width:1080px}
+.settings-help h2{margin:20px 0 8px;font-size:16px;color:#174e38}
+.settings-help p{margin:8px 0 0}
+.settings-help p:first-child{margin:0}
+.settings-help dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px 22px;margin:10px 0 0}
+.settings-help dt{color:#18593f;font-weight:700}
+.settings-help dd{margin:0}
+.settings-help .help-note{padding:12px 15px;background:#f2f8f5;border-radius:9px;margin-top:14px;color:#244c3c}
+.settings-help .help-examples{max-width:100%;overflow:auto}
+.settings-help :is(th,td){position:static;padding:8px 12px}
+.settings-help th{background:#f2f6f4;color:#315948}
+.settings-help ul{padding-left:1.2em;margin:6px 0 0}
+.settings-help li+li{margin-top:5px}
+@media(max-width:620px){
+  .settings-help>summary,.settings-help .help-body{padding:13px}
+  .settings-help>summary{font-size:14px;gap:6px}
+  .settings-help dl{grid-template-columns:1fr;gap:2px}
+  .settings-help dt:not(:first-child){margin-top:6px}
+  .settings-help :is(th,td){padding:7px 9px;font-size:13px}
+}
+</style>
+<details class="settings-help">
+  <summary>{{'원물관리' if mat else '상품 환산관리'}} 설정 방법<span aria-hidden="true"></span></summary>
+  <div class="help-body">
+    {% if mat %}
+    <p>원물관리에서 <b>단가를 계산할 단위</b>와 <b>매입량을 보여줄 단위</b>를 정합니다.</p>
+    <dl>
+      <dt>표시될 상품명</dt><dd>원물을 대표하는 이름입니다. 새 상품은 채소팜(STOCK) → 상품명 매칭 규칙의 <b>표시될 상품명</b>과 똑같이 입력하세요.</dd>
+      <dt>기록단위</dt><dd>매입수량을 기록하고 평균단가를 계산할 때 씁니다. ‘통’을 선택하면 한 통당 가격을 계산합니다.</dd>
+      <dt>매입량 표시단위</dt><dd>매입 현황과 상품별 단가에서 매입량을 볼 단위입니다. 기록단위와 같으면 비워 두세요.</dd>
+      <dt>표시단위당 수량</dt><dd>표시단위 하나에 기록단위가 몇 개 들어가는지 입력하세요. 1박스에 12통이면 12를 입력합니다.</dd>
+    </dl>
+    <p class="help-note">STOCK에서 ‘콜리플라워’를 <b>컬리</b>로 표시한다면 원물 이름도 <b>컬리</b>로 등록하세요. 명세서에 ‘칼리후라워’로 적혀 있다면 상품 환산관리에서 이 이름을 원물 ‘컬리’에 연결하세요.</p>
+    <h2>상품별 설정 예시</h2>
+    <div class="help-examples" role="region" aria-label="원물 설정 예시" tabindex="0">
+      <table>
+        <thead><tr><th>상품명</th><th>기록단위</th><th>매입량 표시단위</th><th>표시단위당 수량</th></tr></thead>
+        <tbody>
+          <tr><td>라디치오</td><td>통</td><td>BOX</td><td>12</td></tr>
+          <tr><td>방울토마토</td><td>kg</td><td>BOX</td><td>4.5</td></tr>
+          <tr><td>바질</td><td>kg</td><td>공란</td><td>공란</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <h2>라디치오 2박스를 48,000원에 샀다면?</h2>
+    <p>2박스에 12통씩 들어 있으니 <b>24통</b>으로 기록합니다. 매입량은 <b>2BOX</b>로 보이고, 평균단가는 48,000원을 24통으로 나눈 <b>1통당 2,000원</b>입니다.</p>
+    <p>매입량 표시 설정을 바꾸면 과거 내역에도 적용됩니다.{% if shared_enabled %} STOCK 제품별 합계와 재고표의 단위는 <b>상품 환산관리 → 재고 기준</b>에서 정합니다.{% endif %}</p>
+    {% else %}
+    <p>명세서에 적힌 상품을 원물에 연결하고, 매입수량을 기록하는 방법을 정합니다.{% if shared %} 같은 원물에 연결된 상품은 재고 기준과 추가 환산을 함께 씁니다.{% endif %}</p>
+    <h2>명세서 한 줄을 어떻게 기록할까요?</h2>
+    <dl>
+      <dt>원본품명</dt><dd>명세서에 적힌 이름을 그대로 입력합니다.</dd>
+      <dt>연결 원물</dt><dd>원물관리에 등록한 상품을 선택합니다. 예를 들어 ‘칼리후라워’는 ‘컬리’에 연결합니다.</dd>
+      <dt>원본단위</dt><dd>명세서에 적힌 단위를 입력합니다. 예를 들어 박스는 BOX, 킬로그램은 KG입니다.</dd>
+      <dt>환산수량</dt><dd>원본단위 하나를 <b>원물관리의 기록단위</b>로 바꾼 수량입니다. 기록단위가 통이고 한 박스에 12통이면 12를 입력합니다.</dd>
+      <dt>사용 여부</dt><dd>‘미사용’으로 설정하면 이 규칙에 해당하는 매입을 반영하지 않습니다.</dd>
+    </dl>
+    {% if shared %}
+    <p class="help-note"><b>평소와 다른 단위로 입고됐나요?</b> 케일의 기록단위가 BOX이고 1박스 = 2kg이라면 4kg을 2박스로 자동 환산할 수 있습니다. BOX 대신 EA로 들어오면 <b>확인 필요</b>에서 실제 수량을 확인하세요. 명세서의 단위가 달라도 STOCK 주문 합계는 따로 계산됩니다. 당일에 미처리된 매입은 입고량에 반영되지 않으므로 재고 마감 전에 확인하세요.</p>
+    <h2>주문과 재고를 어떤 단위로 볼까요?</h2>
+    <dl>
+      <dt>재고 기준</dt><dd>STOCK 제품별 합계와 재고표에 쓸 단위를 고릅니다. 목록에서 <b>등호 왼쪽의 굵은 단위</b>가 재고 기준입니다.</dd>
+      <dt>환산식</dt><dd>포장 규격에 맞춰 한 포장에 들어 있는 수량이나 무게를 적습니다. 1박스 = 12통이라면 6통 주문은 박스 기준으로 <b>0.5박스</b>, 통 기준으로 <b>6통</b>입니다.</dd>
+      <dt>추가 환산</dt><dd>판매 단위가 다르면 판매하는 단위를 왼쪽에 적으세요. 1개가 1통이라면 <b>1개 = 1통</b> 한 줄이면 됩니다. 반대 방향도 자동으로 계산합니다.</dd>
+    </dl>
+    <h2>상품별 설정 예시</h2>
+    <div class="help-examples" role="region" aria-label="매입과 재고 설정 예시" tabindex="0">
+      <table>
+        <thead><tr><th>상품명</th><th>원본단위</th><th>환산수량</th><th>재고 기준</th><th>추가 환산</th></tr></thead>
+        <tbody>
+          <tr><td>라디치오</td><td>BOX</td><td>12(통)</td><td><b>1박스</b> = 12통</td><td>—</td></tr>
+          <tr><td>방울토마토</td><td>BOX</td><td>4.5(kg)</td><td><b>1팩</b> = 500g</td><td>—</td></tr>
+          <tr><td>고수</td><td>BOX</td><td>10(단)</td><td><b>1단</b> = 350g</td><td>—</td></tr>
+          <tr><td>청피망</td><td>BOX</td><td>18(500g)</td><td><b>1봉</b> = 500g</td><td>1통 = 100g</td></tr>
+          <tr><td>통로메인</td><td>BOX</td><td>1</td><td><b>1박스</b> = 2kg</td><td>1통 = 200g</td></tr>
+          <tr><td>컬리</td><td>BOX</td><td>12(통)</td><td><b>1박스</b> = 12통</td><td>1개 = 1통</td></tr>
+          <tr><td>바질</td><td>KG</td><td>1</td><td><b>kg</b></td><td>—</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>천원의 장보기에서 통로메인 3통을 주문하면 3 × 200g = 600g입니다. 한 박스가 2kg이므로 <b>0.3박스</b>로 합산합니다.</p>
+    <h2>저장 후 확인할 점</h2>
+    <ul>
+      <li>재고 기준이 <b>미설정</b>이면 STOCK은 기존 규칙으로 합산합니다. 처음 재고관리를 켤 때는 재고 기준을 먼저 정하세요.</li>
+      <li>STOCK → 제품별 합계 → 상품 환산규칙에서 <b>규칙 새로고침</b>을 누르고 환산 상세 내역을 확인하세요.</li>
+      {% if inventory_enabled %}<li>재고 상품관리에서 <b>새 재고 기준 적용</b>이 보이면 주문 등록 전에 확인하세요. 당일 거래가 있다면 마감 후 다음 작업일 첫 거래 전에 적용하세요.</li>{% endif %}
+    </ul>
+    {% endif %}
+    {% endif %}
+  </div>
+</details>

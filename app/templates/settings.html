@@ -3,6 +3,12 @@
 {% macro weight(g) -%}
 {{ ((g|float / 1000)|num ~ 'kg') if g|float>=1000 else (g|float|num ~ 'g') }}
 {%- endmacro %}
+<style>
+html:has(#edit.editor[open]){overflow:hidden;scrollbar-gutter:stable}
+#edit.editor{overscroll-behavior:contain}
+.settings-list .settings-table-scroll{overflow-anchor:none}
+</style>
+<script src="/static/settings-list.js?v=1" defer></script>
 {% if shared %}
 <style>
 .shared-editor .entry,#shared-fields{gap:9px}
@@ -13,10 +19,16 @@
 #shared-fields .basis-label small{font-weight:400;font-size:12px;color:#607568}
 #shared-fields #box-suggested{font-weight:600;color:#14714f}
 #shared-fields .rule-head{display:flex;gap:7px}
-#shared-fields .rule-row{display:grid;grid-template-columns:88px auto minmax(0,1fr) 78px 32px;align-items:center;gap:6px;margin-top:7px}
+#shared-fields #sales-rows{display:flex;flex-direction:column;align-items:stretch;gap:7px;margin-top:7px}
+#shared-fields .rule-row{display:grid;grid-template-columns:36% minmax(0,1fr);align-items:center}
+#shared-fields .rule-row.primary{order:-1}
+#shared-fields .rule-row.extra-start{border-top:1px solid #dce6e0;padding-top:10px;margin-top:4px}
+#shared-fields .extra-label{font-weight:600;font-size:15px}
+#shared-fields .rule-row:not(.extra-start) .extra-label{display:none}
+#shared-fields .rule-values{grid-column:2;display:grid;grid-template-columns:88px auto minmax(0,1fr) 78px 32px;align-items:center;gap:6px}
 #shared-fields .rule-row :is(select,input){padding:6px 7px}
 #shared-fields .rule-row input{text-align:right;font-variant-numeric:tabular-nums}
-#shared-fields .rule-row span{text-align:center;color:#536961}
+#shared-fields .rule-values span{text-align:center;color:#536961}
 #shared-fields :disabled{cursor:default}
 #shared-fields button{min-height:32px;font-size:13px;padding:5px 10px;white-space:nowrap}
 #shared-fields [data-remove]{font-size:19px;color:#607568;background:white;border:1px solid #d5e0d9;padding:0}
@@ -44,19 +56,21 @@
  #shared-fields>div{grid-template-columns:1fr;gap:5px}
  #shared-fields .basis-label{display:flex;align-items:baseline;gap:9px;margin:0;white-space:nowrap}
  #shared-fields .basis-label:has(#box-suggested:not([hidden])) small:first-child{display:none}
- #shared-fields .rule-row{grid-template-columns:72px auto minmax(0,1fr) 60px 28px;gap:4px}
+ #shared-fields .rule-row{grid-template-columns:1fr;gap:5px}
+ #shared-fields .extra-label{font-size:14px}
+ #shared-fields .rule-values{grid-column:1;grid-template-columns:72px auto minmax(0,1fr) 60px 28px;gap:4px}
  #shared-fields .rule-row :is(select,input){padding:6px 3px}
  #edit.shared-editor .pair{font-size:13px!important}
 }
 </style>
 <script id="shared-config" type="application/json">{{shared_config|tojson}}</script>
-<script src="/static/shared-rules.js?v=box-fill-1" defer></script>
+<script src="/static/shared-rules.js?v=split-units-1" defer></script>
 {% endif %}
 <div class="vhead"><div><h1>{{'원물관리' if mat else '상품 환산관리'}}</h1>
 <p class="muted">{{'평균단가를 계산할 단위와 매입량을 보여줄 단위를 정합니다.' if mat else '명세서에 적힌 품명을 원물과 연결하고 매입수량과 주문수량을 환산합니다.'}}</p></div>
 <div class="row">
 {% if not mat and shared_enabled and show_transfer %}<a class="btn alt" href="/rules/transfer">기존 규칙 가져오기</a>{% endif %}
-{% if focus %}<a class="btn" href="?new=1">＋ {{'원물' if mat else '규칙'}} 등록</a>{% else %}<button data-open="edit">＋ {{'원물' if mat else '규칙'}} 등록</button>{% endif %}</div></div>
+{% if focus %}<a class="btn" data-new-setting href="?new=1">＋ {{'원물' if mat else '규칙'}} 등록</a>{% else %}<button data-open="edit">＋ {{'원물' if mat else '규칙'}} 등록</button>{% endif %}</div></div>
 <dialog id="edit" class="editor{% if shared %} shared-editor{% endif %}" {% if focus or original or request.query_params.get('new') %}data-auto{% endif %}>
 <div class="vhead"><h2>{{'원물' if mat else '환산규칙'}} {{'수정' if focus else '등록'}}</h2><button type="button" class="alt" data-close>닫기</button></div>
 <datalist id="units">{% for u in ['kg','100g','g','BOX','통','단','개','팩','봉','EA','망','묶음'] %}<option value="{{u}}">{% endfor %}</datalist>
@@ -87,11 +101,15 @@
           <option value="">미설정 · 기존 방식 유지</option>
           {% for u in ['박스','개','단','팩','통','봉','kg'] %}<option>{{u}}</option>{% endfor %}
         </select>
-        <button class="alt" type="button" id="add-sale" hidden>＋ 추가 환산</button>
+        <button class="alt" type="button" id="add-sale" aria-controls="sales-rows" hidden>＋ 추가 환산</button>
       </div>
-      <div id="sales-rows"></div>
-      <template id="sale-template">
-        <div class="rule-row">
+    </div>
+  </div>
+  <div id="sales-rows"></div>
+  <template id="sale-template">
+    <div class="rule-row" role="group">
+      <span class="extra-label" aria-hidden="true">추가 환산</span>
+      <div class="rule-values">
           <select data-from aria-label="한 단위 기준">
             <option value="">1단위</option>
             {% for u in ['박스','개','단','팩','통','봉'] %}<option value="{{u}}">1{{u}}</option>{% endfor %}
@@ -103,10 +121,9 @@
             {% for u in ['개','단','팩','통','봉','박스','g','kg'] %}<option>{{u}}</option>{% endfor %}
           </select>
           <button type="button" aria-label="이 환산 삭제" title="이 환산 삭제" data-remove>×</button>
-        </div>
-      </template>
+      </div>
     </div>
-  </div>
+  </template>
   <span class="muted" id="shared-help">같은 원물에 연결된 모든 상품에 적용됩니다.</span>
 </fieldset>
 {% endif %}
@@ -116,28 +133,36 @@
 
 <section class="settings-list" data-table-search><input type="search" class="searchbox" data-row-search placeholder="{{'상품명 검색' if mat else '원본품명 또는 연결 원물 검색'}}"><p data-row-status hidden>검색 결과 없음</p>
 <div class="settings-table-scroll"><table class="{{'materials-table' if mat}}"><thead><tr>{% for h in (['표시될 상품명','기록단위','매입량 표시단위','표시단위당 수량','관리'] if mat else ['원본품명','연결 원물','원본단위','환산수량'] + (['재고 기준','추가 환산'] if shared else []) + ['상태','관리']) %}<th>{{h}}</th>{% endfor %}</tr></thead><tbody>
-{% if mat %}{% for m in ms %}<tr data-search-row="{{m.name}}"><td><b>{{m.name}}</b></td><td>{{m.unit or '—'}}</td><td>{{m.display_unit or m.unit or '—'}}</td><td>{% if m.display_unit %}1 {{m.display_unit}} = {{m.display_factor|quantity_label(m.unit)}}{% else %}동일 단위{% endif %}</td><td><a href="?edit={{m.id}}">수정</a></td></tr>{% endfor %}
+{% if mat %}{% for m in ms %}<tr id="material-{{m.id}}" data-search-row="{{m.name}}"><td><b>{{m.name}}</b></td><td>{{m.unit or '—'}}</td><td>{{m.display_unit or m.unit or '—'}}</td><td>{% if m.display_unit %}1 {{m.display_unit}} = {{m.display_factor|quantity_label(m.unit)}}{% else %}동일 단위{% endif %}</td><td><a data-edit href="?edit={{m.id}}">수정</a></td></tr>{% endfor %}
 {% else %}{% for r in rs %}<tr id="rule-{{r.id}}" data-search-row="{{r.original}} {{r.material_name or ''}}"><td><b>{{r.original}}</b></td><td>{{r.material_name or '연결 원물 없음'}}</td><td>{{r.unit or '제한 없음'}}</td><td>{{r.multiplier|num}}{% if r.base and normalize_unit(r.base)!=normalize_unit(r.unit) %}({{r.base}}){% endif %}</td>
 {% if shared %}
 {% set cfg=shared_config.get(r.material_id|string) %}
 {% set links=cfg.links|default([]) if cfg else [] %}
 {% set weighted=cfg and cfg.grams and cfg.unit!='kg' %}
+{# Display a relation that actually contains the selected stock unit.
+   Other links, including indirect conversions, remain in the next column. #}
+{% set basis=namespace(link=none) %}
+{% if cfg and not weighted and cfg.unit!='kg' %}
+  {% for link in links if cfg.unit in (link.from, link.to) %}
+    {% if loop.first %}{% set basis.link=link %}{% endif %}
+  {% endfor %}
+{% endif %}
 <td{% if cfg %} title="재고 기준 · {{cfg.unit}}"{% endif %}>
 {%- if not cfg %}<span class="muted">미설정</span>
-{%- elif weighted %}{{cfg.unit}} · {{weight(cfg.grams)}}
-{%- elif links %}
-  {%- set first=links[0] %}
+{%- elif weighted %}<b>1{{cfg.unit}}</b> = {{weight(cfg.grams)}}
+{%- elif basis.link %}
+  {%- set first=basis.link %}
   {%- if cfg.unit == first.from %}<b>1{{first.from}}</b> = {{first.amount|num}}{{first.to}}
-  {%- elif cfg.unit == first.to %}<b>{{first.amount|num}}{{first.to}}</b> = 1{{first.from}}
-  {%- else %}{{cfg.unit}} · 1{{first.from}} = {{first.amount|num}}{{first.to}}
+  {%- else %}<b>{{first.amount|num}}{{first.to}}</b> = 1{{first.from}}
   {%- endif %}
-{%- else %}{{cfg.unit}}
+{%- else %}<b>{{cfg.unit}}</b>
 {%- endif %}</td>
-<td>{% set more=links if weighted else links[1:] %}
+<td>{% set more=links|reject('equalto',basis.link)|list %}
 {% if cfg and (more or cfg.sales) %}
 {% for e in more %}1{{e.from}} = {{e.amount|num}}{{e.to}}{{' · ' if not loop.last or cfg.sales}}{% endfor %}
 {% for u,g in cfg.sales.items() %}1{{u}} = {{weight(g)}}{{' · ' if not loop.last}}{% endfor %}
 {% else %}—{% endif %}</td>
 {% endif %}
-<td><span class="{{'state-use' if r.active else 'state-unused'}}">{{'사용' if r.active else '미사용'}}</span></td><td><a href="?repair={{r.id}}#rule-{{r.id}}">수정</a></td></tr>{% endfor %}{% endif %}
+<td><span class="{{'state-use' if r.active else 'state-unused'}}">{{'사용' if r.active else '미사용'}}</span></td><td><a data-edit href="?repair={{r.id}}">수정</a></td></tr>{% endfor %}{% endif %}
 </tbody></table></div></section>
+{% include 'settings_help.html' %}
