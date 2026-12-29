@@ -694,3 +694,83 @@ test('박스와 낱개 양방향 환산 · 정확한 배수와 재고 원가 유
   assert.equal(c.opening(d.items.find(p=>p.id===1)),1);
  });
 });
+
+test('같은 날 매입분은 수량 가중평균, 날짜가 다르면 선입선출',async t=>{
+ const date='2026-12-29',previous='2026-12-28';
+ const example=[[30,1705770],[43,2960980]],average=4666750/73;
+ const carry=(id,qty,price,day=previous)=>({id,qty,price,receivedAt:day,seq:id,sourceType:'receipt',carried:true});
+ function run({rows=example,orders=[34.4,0,0],opening=[],adjustments=[],factor=1,unit='kg'}={}){
+  const p={id:1,name:'예시',unit,linked:true,boxFactor:1};
+  const receipts=rows.map(([quantity,amount,extra],i)=>({
+    day:date,raw_material_id:1,record_id:i+1,line_id:i+1,slip_id:i+1,slip_number:'S'+i,
+    status:'입력완료',quantity,amount,unit:'kg',...extra
+  }));
+  const data={date,items:[p],orders:{1:orders},openings:{1:opening},adjustments,journal:[],dates:[],
+    materials:[],purchaseRecords:receipts,receiptLinks:{1:{raw_material_id:1,stock_unit:unit,record_unit:'kg',factor}}};
+  const before=structuredClone(data),calc=create(data,true),pos=calc.netPosition(p);
+  assert.deepEqual(data,before);
+  return {calc,p,pos};
+ }
+ await t.test('전표 순서, 차수, 전표 단가와 원 미만 정밀도',()=>{
+  for(const rows of [example,[...example].reverse()]){
+   const {calc,p,pos}=run({rows,orders:[10,20,4.4]});
+   assert.equal(pos.quantity,38.6);
+   assert.equal(pos.average,average);
+   assert.equal(Math.round(pos.average),63928);
+   assert.equal(pos.value,38.6*average);
+   assert.equal(calc.latestPurchaseCost(p).recordPrice,average);
+   assert.deepEqual(pos.lots.map(r=>r.receiptPrice),rows.map(([q,a])=>a/q));
+   assert.equal(calc.rolloverRows()[0].average,average);
+  }
+ });
+ await t.test('전날 재고 일부와 당일 매입분이 함께 남거나 날짜 경계를 넘을 때',()=>{
+  const opening=[carry(1,10,45000)];
+  const partial=run({opening,orders:[4,0,0]}).pos;
+  assert.equal(partial.quantity,79);
+  assert.equal(partial.value,6*45000+4666750);
+  assert.equal(partial.groups[0].quantity,6);
+  assert.equal(partial.groups[1].quantity,73);
+  const next=run({opening,orders:[44.4,0,0]}).pos;
+  assert.equal(next.quantity,38.6);
+  assert.equal(next.average,average);
+  assert.equal(next.groups[0].quantity,0);
+ });
+ await t.test('이전 버전의 같은 날짜 이월 잔량은 총액을 보존하고 입고일별로 계산',()=>{
+  const opening=[carry(1,2,3000),carry(2,8,8000),carry(3,1,12000,'2026-12-27')];
+  const before=structuredClone(opening);
+  const idle=run({opening,rows:[],orders:[0,0,0]}).pos;
+  assert.equal(idle.value,82000);
+  const after=run({opening,rows:[],orders:[8,0,0]}).pos;
+  assert.equal(after.average,7000);
+  assert.equal(after.value,21000);
+  assert.deepEqual(opening,before);
+ });
+ await t.test('판매 단위로 환산한 수량에 적용하고 취소·타품목·미처리 전표는 제외',()=>{
+  const rows=[[1,5000],[4,40000],[3,9000,{cancelled:true}],[4,4000,{raw_material_id:2}],[4,400,{status:'단위 불일치'}]];
+  const {calc,p,pos}=run({rows,orders:[3,0,0],factor:2,unit:'팩'});
+  assert.equal(calc.incoming(p),10);
+  assert.equal(pos.quantity,7);
+  assert.equal(pos.average,4500);
+  assert.equal(calc.latestPurchaseCost(p).recordPrice,9000);
+  assert.equal(pos.value,31500);
+  assert.deepEqual(pos.lots.map(r=>r.receiptUnit),['kg','kg']);
+ });
+ await t.test('전표 등록 중 수량 수정, 전체 소진, 재고 부족, 원가 미확인',()=>{
+  const adjustments=[{id:1,kind:'incoming',delta:-2,sourceLotIds:['receipt-1'],inventoryDate:date}];
+  const {pos}=run({adjustments});
+  assert.equal(pos.quantity,36.6);
+  assert.equal(pos.average,average);
+  for(const ordered of [73,74]){
+   const empty=run({orders:[ordered,0,0]}).pos;
+   assert.equal(empty.quantity,0);
+   assert.equal(empty.average,null);
+   assert.equal(empty.shortage,ordered-73);
+  }
+  const opening=[carry(1,2,null)];
+  const unknown=run({opening,orders:[1,0,0]}).pos;
+  assert.equal(unknown.unknownQty,1);
+  assert.equal(unknown.average,null);
+  assert.equal(unknown.value,null);
+  assert.equal(run({opening,orders:[2,0,0]}).pos.average,average);
+ });
+});
