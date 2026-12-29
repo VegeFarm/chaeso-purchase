@@ -152,8 +152,9 @@ button:disabled{opacity:.45;cursor:not-allowed}
 .overview-workspace .stock-sheet td[data-rem].remain-high{background:#cfe2f3!important}
 .overview-workspace .stock-sheet .stock-negative .stock-product .product-link{color:#ff5050!important;font-weight:700}
 .btn.finish{background:#176449;color:white;border-color:#176449}.btn.finish:hover{background:#104832}
-.pending-items{position:relative;margin-left:auto;cursor:pointer;flex-shrink:0}
-.pending-items>div{position:absolute;right:0;top:100%;background:white;z-index:30;padding:12px 18px;box-shadow:0 4px 12px #0002;border-radius:9px;min-width:160px;max-height:230px;overflow:auto;line-height:2;color:#22332c}
+.pending-actions{position:relative;display:flex;align-items:center;gap:8px;width:fit-content;margin:0 0 8px auto;font-size:14px;color:#884407}
+.pending-items>summary{cursor:pointer;white-space:nowrap;padding:6px 0}
+.pending-items>div{position:absolute;right:0;top:100%;background:white;z-index:30;padding:12px 18px;box-shadow:0 4px 12px #0002;border-radius:9px;min-width:100%;width:max-content;max-width:min(360px,calc(100vw - 28px));max-height:230px;overflow:auto;overflow-wrap:anywhere;line-height:2;color:#22332c}
 .table-extra,.order-item{display:flex;align-items:center;gap:8px}.table-extra{margin-left:auto}
 #short-txt[hidden]{display:none!important}.order-item{border-bottom:1px solid #eee;padding:5px}.order-item strong{margin-right:auto}
 .reset-list{display:grid;gap:10px}.reset-list label{background:#f5f8f6;padding:10px;cursor:pointer}.reset-list input{width:auto}

@@ -392,8 +392,14 @@ function alertsHtml(){
  const sharedNotice=waiting.length?banner('기존 재고 기준 유지 중 · '+waiting.join(', ')+' · 재고 상품관리에서 새 기준을 적용하세요. 당일 거래가 있다면 마감 후 다음 작업일 첫 거래 전에 적용하세요.'):'';
  const mappingNotice=sharedNotice+(data.mappingNotices?.length?banner('매입 원물의 단위·환산 설정 변경 · '+data.mappingNotices.join(', ')+' · 기존 재고 환산값은 유지됩니다.',btn('품목 확인','mapping','','small')):'');
  if(!data.active)return banner('시작 전 · 12.28 남은수량으로 12.29 기초재고를 설정합니다. 저장 후 연결 내역을 검토하세요.')+mappingNotice;
+ const pending=data.setup.filter(x=>!x.id);
+ const pendingActions=pending.length?
+  '<div class="pending-actions"><details class="pending-items">'+
+  '<summary title="미연결 품목은 재고와 주문 합계에서 제외됩니다.">미연결 품목 '+pending.length+'개</summary>'+
+  '<div>'+pending.map(x=>safe(x.name)).join('<br>')+'</div></details>'+
+  btn('품목 연결','mapping','','small')+'</div>':'';
  return mappingNotice+(data.autoNotice?banner("자동 마감 대기 · "+data.autoNotice,btn("새로고침","refresh","","small")):"")+(data.date!==data.now?banner('현재 작업일 '+data.date+' · 한국 날짜 '+data.now+' · 등록 전 작업일을 확인하세요.'):'')+
- (data.setup.some(x=>!x.id)?banner('미연결 보류 '+data.setup.filter(x=>!x.id).length+'품목 · 재고 및 주문 합계에 미포함','<details class="pending-items"><summary>미연결 품목 '+data.setup.filter(x=>!x.id).length+'개</summary><div>'+data.setup.filter(x=>!x.id).map(x=>safe(x.name)).join('<br>')+'</div></details>'+btn('품목 연결','mapping','','small')):'')+
+ pendingActions+
  (data.blockers.length?banner(data.blockers.join(' / ')):'')+
  (data.drift.length?banner('마감 뒤 매입 변경 · '+data.drift.join(', ')+' · 이월 재고와 원가를 대조하세요.',btn('확인 처리','ack','','small')):'')+
  (data.outside.length?banner('재고 관리 외 매입 '+data.outside.length+'품목 · '+data.outside.join(', ')):'')
