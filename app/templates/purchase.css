@@ -198,7 +198,7 @@ section,.setup>div{padding:15px}
 }
 
 /* Posted mismatches are checked separately from unposted purchases. */
-@media(min-width:1151px){#connection-summary{grid-template-columns:repeat(5,minmax(0,1fr))}}
+@media(min-width:1151px){ #connection-summary{grid-template-columns:repeat(5,minmax(0,1fr))}}
 #connection-summary section:nth-child(2){background:#fff1d6}
 #connection-summary section:nth-child(3){background:#edf0ff}
 #connection-summary section:nth-child(4){background:#fff5d9}
