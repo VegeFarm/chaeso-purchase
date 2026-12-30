@@ -908,3 +908,27 @@ test('바질 FIFO · 전표 입력 순서와 이미 이월된 실사분 원가',
  assert.equal(run({...legacy,openings:{1:[{...legacy.openings[1][0],sourceType:'seed'}]}}).estimatedQty,2);
  assert.equal(run({...legacy,openings:{1:[{...legacy.openings[1][0],qty:31}]}}).estimatedQty,31);
 });
+
+test('재고 보정은 이월 원가, 입고 보정은 당일 단가, 부족 시 이월 0',()=>{
+ const date='2026-12-30',p={id:1,name:'바질',unit:'kg',linked:true,boxFactor:1,waves:[0,0,0]};
+ const initial={date,now:date,items:[p],orders:{1:[.4,0,0]},adjustments:[],journal:[],dates:[],materials:[],active:true,setup:[],blockers:[],drift:[],
+ openings:{1:[{id:'old',sourceType:'receipt',qty:.6,stockDate:'2026-12-29',price:31619}]},
+ purchaseRecords:[{day:date,raw_material_id:1,record_id:2,line_id:2,slip_id:2,status:'입력완료',quantity:30,amount:1400400,unit:'kg'}],
+ receiptLinks:{1:{raw_material_id:1,stock_unit:'kg',record_unit:'kg',factor:1}}};
+ function edit(field,v,d=structuredClone(initial)){
+  const c=create(d,true);c.state.setCell(p,field,String(v));
+  const x=c.prepareEdits().changes[0];d.adjustments=x.events.reverse();d.orders[1]=x.preview.waves;
+  return create(d,true).rolloverRows()[0];
+ }
+ const a=edit('opening',1);
+ assert.equal(a.position.groups[0].quantity,.6);assert.equal(a.position.groups[0].average,31619);
+ assert.equal(a.position.groups[1].quantity,30);
+ assert.equal(a.position.groups[1].average,46680);
+ assert.equal(edit('incoming',31).position.groups[1].average,46680);
+ const empty=structuredClone(initial);empty.openings={};
+ assert.equal(edit('opening',1,empty).position.groups[0].average,null);
+ const short=edit('wave0',33);assert.equal(short.remaining,-2.4);assert.equal(short.carryQuantity,0);
+ const two=edit('wave0',28.6);assert.equal(two.carryQuantity,2);
+ const tomorrow={...initial,date:'2026-12-31',now:'2026-12-31',orders:{},openings:{1:two.position.lots.filter(l=>l.qty>0)}};
+ assert(screen(tomorrow,'overview').includes('<td>12.30</td><td class="">1일</td><td>2</td><td>46,680</td>'));
+});
