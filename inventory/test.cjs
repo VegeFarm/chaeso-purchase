@@ -877,3 +877,34 @@ test('오늘 재고 · 품목과 기간 변경 시 입력표 유지 및 합산 �
  assert.equal(side.innerHTML.split('data-day=').length-1,30);
  assert.equal(app.innerHTML,'preserve');
 });
+
+test('바질 FIFO · 전표 입력 순서와 이미 이월된 실사분 원가',()=>{
+ const p={id:1,name:'바질',unit:'kg',linked:true,waves:[0,0,0]};
+ const day='2026-12-30',prev='2026-12-29';
+ const receipt=(id,day,quantity,amount)=>({day,quantity,amount,unit:'kg',raw_material_id:1,record_id:id,slip_id:id,line_id:id,status:'입력완료'});
+ const records=[receipt(1,prev,21,21*31619),receipt(2,day,10,400000),receipt(3,day,20,1000400)];
+ const event={id:1,kind:'count',inventoryDate:day,stockDate:day,delta:2,priceSnapshot:{priceDate:prev,stockPrice:31619}};
+ const data={items:[p],date:day,orders:{1:[24.2,0,0]},adjustments:[],journal:[],dates:[],materials:[],purchaseRecords:records,
+ openings:{1:[{id:'old',sourceType:'receipt',qty:.6,stockDate:prev,price:31619}]},
+ receiptLinks:{1:{raw_material_id:1,stock_unit:'kg',record_unit:'kg',factor:1}}};
+ function run(extra={}){
+  const d={...data,...extra},before=structuredClone(d),calc=create(d,true),pos=calc.netPosition(p);
+  assert.deepEqual(d,before);assert.equal(pos.quantity,calc.remaining(p));return pos;
+ }
+ const regular=run();assert.equal(regular.quantity,6.4);assert.equal(regular.average,46680);
+ const down=run({adjustments:[{...event,delta:-4.4}]});
+ assert.equal(down.quantity,2);assert.equal(down.average,46680);
+ const edited={adjustments:[event,{...event,delta:-6.4}]};
+ const manual=run(edited);
+ assert.equal(manual.quantity,2);assert.equal(manual.average,46680);assert.equal(manual.estimatedQty,0);
+ assert.equal(manual.value,93360);assert.equal(manual.groups.at(-1).average,46680);
+ const rolled=create({...data,...edited},true).rolloverRows()[0];
+ assert.equal(rolled.average,46680);assert.equal(rolled.position.lots.at(-1).price,46680);
+ const legacy={date:'2026-12-31',orders:{},openings:{1:[{sourceType:'adjustment',stockDate:day,qty:2,estimated:true,price:31619,carried:true}]}};
+ const pos=run(legacy);assert.equal(pos.average,46680);assert.equal(pos.quantity,2);assert.equal(pos.estimatedQty,0);
+ const fallback=run({...legacy,purchaseRecords:[records[0],{...records[1],cancelled:true},receipt(4,legacy.date,3,300000)]});
+ assert.equal(fallback.groups[0].average,31619);assert.equal(fallback.average,(2*31619+300000)/5);assert.equal(fallback.estimatedQty,2);
+ assert.equal(run({...legacy,drift:[day]}).average,31619);
+ assert.equal(run({...legacy,openings:{1:[{...legacy.openings[1][0],sourceType:'seed'}]}}).estimatedQty,2);
+ assert.equal(run({...legacy,openings:{1:[{...legacy.openings[1][0],qty:31}]}}).estimatedQty,31);
+});
