@@ -104,9 +104,14 @@ def exercise(page, base_url, ids):
     expect(frame.locator('[data-action="cancel-count"]')).to_have_count(0)
     expect(frame.locator('#app')).not_to_contain_text('재고 관리 외 매입')
     cell('고수').hover()
-    expect(tooltip).to_contain_text('고수')
+    expect(tooltip).to_have_count(0)
     frame.locator(f'[data-product="{ids["고수"]}"]').first.hover()
-    expect(tooltip).to_contain_text('27.5단')
+    expect(tooltip).to_have_count(0)
+    frame.locator(f'[data-product="{ids["고수"]}"]').first.click()
+    expect(frame.locator('#stock-side h2')).to_have_text('고수')
+    expect(frame.locator('#stock-side [data-day]')).to_have_count(7)
+    frame.locator('[data-side-days="30"]').click()
+    expect(frame.locator('#stock-side [data-day]')).to_have_count(30)
     cell('청치커리', 'wave0').fill('1.25')
     expect(tooltip).not_to_be_visible()
 
@@ -146,7 +151,7 @@ def exercise(page, base_url, ids):
     expect(cell('고수', 'opening')).to_have_value('30')
     expect(cell('고수', 'wave0')).to_have_value('2.5')
     frame.locator(f'[data-product="{ids["고수"]}"]').first.hover()
-    expect(tooltip).to_contain_text('0단')
+    expect(tooltip).to_have_count(0)
 
     cell('청치커리', 'wave0').fill('0')
     page.reload()
@@ -186,7 +191,7 @@ def run():
             exercise(page, base_url, ids)
         finally:
             browser.close()
-    print('PASS inventory tooltips, manual layout, aliases, disabled rows, edits and persistence')
+    print('PASS inventory side panel, manual layout, aliases, disabled rows, edits and persistence')
 
 
 if __name__ == '__main__':

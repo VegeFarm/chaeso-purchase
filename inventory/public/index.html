@@ -5,7 +5,6 @@
 <meta name="theme-color" content="#e87531">
 <title>채소팜 | 재고관리</title>
 
-<link rel="stylesheet" href="./inventory-trend.css">
 <style>
 :root{--orange:#dc6729;--orange-ink:#a44616;--orange-soft:#fff1e7;--ink:#24312c;--muted:#6e7b75;--line:#e3e9e5;--bg:#f5f7f5;--green:#35634b;--green-soft:#eaf3ec;--red:#ad4637;--red-soft:#fff0ed;--blue:#426d8c;--blue-soft:#eef4f9;--shadow:0 5px 22px #20352c05;--radius:15px}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font-family:Arial,"Noto Sans CJK KR","Malgun Gothic",sans-serif;font-size:16px;line-height:1.55;font-synthesis:none}button,input,select,textarea{font:inherit;color:inherit}button,a{-webkit-tap-highlight-color:transparent}button{cursor:pointer}button:disabled{cursor:default;opacity:.45}button{border:0;background:none}button:focus-visible,a:focus-visible{outline:3px solid #ee9a65;outline-offset:3px}input:focus,select:focus,textarea:focus{outline:2px solid #e69a70;outline-offset:1px}a{color:var(--orange-ink)}[hidden]{display:none!important}.icon{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;flex-shrink:0;vertical-align:middle}.num{font-variant-numeric:tabular-nums}.muted{color:var(--muted)}.small{font-size:13px}.red{color:var(--red)}.green{color:var(--green)}.orange{color:var(--orange-ink)}.right{text-align:right}.nowrap{white-space:nowrap}.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)}
@@ -200,6 +199,41 @@ button:disabled{opacity:.45;cursor:not-allowed}
 }
 </style>
 <link rel="stylesheet" href="./count-editor.css">
+<style>
+.overview-workspace .stock-sheet td[data-rem] .cell-input {font-weight:400}
+.overview-workspace .stock-sheet td[data-rem].remain-negative .cell-input {font-weight:700}
+.stock-columns {display:grid;grid-template-columns:minmax(0,1fr);gap:20px;align-items:start}
+.stock-left {min-width:0}
+.stock-left>.toolbar,.stock-left>.help-fold {max-width:784px}
+.overview-workspace .stock-sheet tr.si-active td:first-child {background:#e6f3ed;border-left:3px solid #176449}
+.overview-workspace .count-bar .actions {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;width:min(100%,312px)}
+.overview-workspace .count-bar .actions .btn {width:100%;height:36px;min-height:36px;padding:0 3px;font-size:14px;gap:4px}
+.overview-workspace .stock-save-status {flex:1 1 280px}
+#stock-side {width:100%;max-width:784px;min-width:0;padding:18px;font-variant-numeric:tabular-nums}
+@media(min-width:1260px) and (pointer:fine){
+ .stock-columns {grid-template-columns:784px minmax(0,1fr)}
+ #stock-side {position:sticky;top:8px;max-height:calc(100dvh - 16px);overflow:auto}
+}
+.si-head,.si-tabs {display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.si-head {justify-content:space-between}
+#stock-side h2 {font-size:22px;margin:0;overflow-wrap:anywhere}
+#stock-side h3 {font-size:15px;margin:0}
+#stock-side>h3 {margin-top:18px}
+.si-stats {display:grid;grid-template-columns:1fr 1.35fr;background:#f3f7f5;border-radius:9px;margin:12px 0 18px;padding:12px;gap:10px;color:#5b7066;font-size:13px}
+.si-stats strong {display:block;color:#164d38;font-size:19px;overflow-wrap:anywhere}
+.si-stats strong.red {color:var(--red)}
+.si-tabs button {padding:4px 10px;font-size:13px;border-radius:5px}
+.si-tabs button[aria-pressed=true] {background:var(--orange-soft);color:var(--orange-ink);font-weight:bold}
+.si-scroll {margin-top:8px;overflow:auto;max-height:280px}
+.si-lots {max-height:180px}
+.si-scroll table {border-collapse:separate;border-spacing:0}
+.si-scroll :is(td,th) {text-align:right;padding:6px 9px;font-size:14px}
+.si-scroll th {position:sticky;top:0;background:#eff3f0;color:#45584c;font-size:13px}
+.si-scroll tr>:first-child {text-align:left}
+.si-scroll .older {color:var(--orange-ink);font-weight:bold}
+.si-note {margin-top:8px;font-size:12px;color:#63746b}
+@media(max-width:480px){#stock-side{padding:10px}.si-scroll :is(td,th){padding:6px 4px;font-size:12px}.overview-workspace .count-bar .actions .icon{display:none}}
+</style>
 </head>
 <body>
 <aside class="sidebar" id="sidebar" aria-label="주요 메뉴">
@@ -207,7 +241,6 @@ button:disabled{opacity:.45;cursor:not-allowed}
 <div class="nav-label">재고 · 매입</div>
 <nav class="nav" id="nav">
 <button data-view="overview" class="active"><span data-icon="grid"></span>오늘 현황<span class="count" id="nav-shortage">3</span></button>
-<button data-view="detail"><span data-icon="leaf"></span>품목별 흐름</button>
 <div class="nav-sep"></div>
 <div class="nav-label">설정 · 품목관리</div>
 <button data-view="mapping"><span data-icon="link"></span>품목·단위 설정<span class="count" id="nav-mapping">1</span></button>
@@ -220,6 +253,5 @@ button:disabled{opacity:.45;cursor:not-allowed}
 </div>
 <dialog class="modal" id="modal"><div class="modal-head"><h2 id="modal-title"></h2><button class="close" id="modal-close" aria-label="창 닫기"><span data-icon="x"></span></button></div><div class="modal-body" id="modal-body"></div><div class="modal-foot" id="modal-foot"></div></dialog>
 <div class="toast" id="toast" role="status" hidden></div>
-<script src="./inventory-trend.js"></script>
 <script src="./count-editor.js"></script>
 <script src="./app.js"></script></body></html>

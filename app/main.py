@@ -99,7 +99,8 @@ def health():
 def inventory_view(req:Request,view:str):
     if inv.ENABLED and view=='products':return inventory_products(req)
     if not inv.ENABLED or view not in ('today','flow'):raise HTTPException(404)
-    return page(req,'inventory_today' if view=='today' else 'inventory_flow',inventory_hash='overview' if view=='today' else 'detail')
+    if view=='flow':return go('/inventory/today')
+    return page(req,'inventory_today',inventory_hash='overview')
 
 @app.get('/inventory/frame/{asset:path}',dependencies=[Depends(auth)])
 def inventory_frame(asset:str):

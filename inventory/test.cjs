@@ -43,17 +43,16 @@ test('실사 → 전표 → 수정·취소 → 차수 → 이월',async t=>{
   const d=await state(),c=create(d,true);assert.equal(c.netPosition(d.items[0]).value,296000);
  });
  await t.test('화면 생성 및 잔량 초기값',async()=>{
-  const d=await state();assert.match(screen(d,'overview'),/stock-remaining-1/);assert.match(screen(d,'detail'),/매입단가와 주문량/);assert.match(screen(d,'mapping'),/단위 변경/);
+  const d=await state();assert.match(screen(d,'overview'),/stock-remaining-1/);assert.match(screen(d,'detail'),/일자별 매입·판매/);assert.match(screen(d,'mapping'),/단위 변경/);
  });
  await t.test('날짜 통합 정렬과 상품 검색 및 재고표 표시',async()=>{
   const d=await state(),flow=screen(d,'detail'),overview=screen(d,'overview');
-  assert.match(flow,/data-material-picker/);
-  assert.match(flow,/class="flow-current"/);
-  assert.match(flow,/data-action="flow-lots"/);
-  assert.doesNotMatch(flow.split('daily-ledger')[1].split('</thead>')[0],/잔량 평균원가|1차|2차|3차/);
-  assert.doesNotMatch(flow,/기간 내 매입·주문 기록|detail-title/);
-  const days=Array.from(flow.matchAll(/data-flow-date="\d+-([0-9-]+)"/g),m=>m[1]);
-  assert(days.length>=2);
+  assert.match(flow,/id="stock-side"/);
+  assert.doesNotMatch(flow,/data-material-picker|품목별 흐름|data-flow-date/);
+  assert.match(flow,/<th>입고수량<\/th><th>판매수량<\/th><th>매입 평균단가/);
+  assert.match(flow,/입고일별 잔량/);
+  const days=Array.from(flow.matchAll(/data-day="([0-9-]+)"/g),m=>m[1]);
+  assert.equal(days.length,7);
   assert.deepEqual(days,[...new Set(days)].sort().reverse());
   assert.doesNotMatch(overview,/선취 목록/);
   assert.match(overview,/value="0.13"/);
@@ -125,8 +124,9 @@ test('실사 → 전표 → 수정·취소 → 차수 → 이월',async t=>{
   next.state.orders[1]=[10,0,0];
   assert.equal(next.remaining(live.items.find(p=>p.id===1)),23);
   const html=screen(live,'detail');
-  assert.match(html.split('data-flow-date="1-2026-12-29"')[1].split('</tr>')[0],/<b>33<\/b>/);
-  assert.match(html.split('data-flow-date="1-2026-12-30"')[1].split('</tr>')[0],/<b>23<\/b>/);
+  assert(html.includes('data-day="2026-12-29"'));
+  assert(html.split('data-day="2026-12-30"')[1].split('</tr>')[0].includes('data-sold>10<'));
+  assert(html.includes('>23 kg<'));
   db.exec("DELETE FROM cf_inventory_days;DELETE FROM cf_inventory_events WHERE key_id LIKE 'automatic-close-%'");
   db.prepare('UPDATE cf_inventory_head SET body=?').run(saved);
   const a=await cmd('close');await handle('close',a);assert((await handle('close',a)).duplicate);
@@ -751,17 +751,18 @@ test('박스와 낱개 양방향 환산 · 정확한 배수와 재고 원가 유
   const original=await handle('archive',{date:'2026-12-30'});
   const unchanged=await state();
   assert.equal(unchanged.dates[0].daily[1].chartOrder,undefined);
-  assert.match(screen(unchanged,'detail'),/주문량 150개/);
+  assert(screen(unchanged,'overview').includes('data-sold>150<'));
   set(1,'박스',1,1,1);await change(1);
   const d=await state(),snapshot=d.dates[0].daily[1],html=screen(d,'detail');
   assert.equal(snapshot.chartOrder,1);assert.equal(snapshot.ordered,150);assert.equal(snapshot.unit,'개');
-  assert.match(html,/주문량 1BOX/);assert.match(html,/실사 조정 150 개/);assert.match(html,/단가 15,000원\/BOX/);
+  assert(html.includes('<td>1</td><td data-sold>1</td><td>15,000</td>'));
+  assert.equal(snapshot.adjustment,150);
   assert.deepEqual(await handle('archive',{date:'2026-12-30'}),original);
   const legacy=structuredClone(original);delete legacy.rows.find(x=>x.id===1).receiptMapping;
   db.prepare('UPDATE cf_inventory_days SET body=? WHERE day=?').run(JSON.stringify(legacy),'2026-12-30');
   const old=await state();
   assert.equal(old.dates[0].daily[1].chartOrder,null);
-  assert.doesNotMatch(screen(old,'detail'),/주문량 150BOX/);
+  assert(screen(old,'overview').split('data-day="2026-12-30"')[1].split('</tr>')[0].includes('data-sold>—<'));
   db.prepare('UPDATE cf_inventory_days SET body=? WHERE day=?').run(JSON.stringify(original),'2026-12-30');
  });
  await t.test('한 개를 150입 박스로 바꿨다가 되돌리면 정확히 한 개',async()=>{
@@ -851,4 +852,28 @@ test('같은 날 매입분은 수량 가중평균, 날짜가 다르면 선입선
   assert.equal(unknown.value,null);
   assert.equal(run({opening,orders:[2,0,0]}).pos.average,average);
  });
+});
+
+test('오늘 재고 · 품목과 기간 변경 시 입력표 유지 및 합산 단가 확인',()=>{
+ const items=[1,2].map(id=>({id,name:id===1?'고수':'딜',unit:'kg',linked:true,waves:[0,0,0]}));
+ const date='2026-12-30';
+ const data={items,date,now:date,active:true,orders:{2:[1,2,1]},openings:{2:[{qty:6,price:1000,stockDate:'2026-12-25'}]},
+  receiptLinks:{2:{raw_material_id:2,record_unit:'kg',stock_unit:'kg',factor:1}},
+  purchaseRecords:[2,3].map((quantity,i)=>({quantity,amount:i?9000:2000,raw_material_id:2,unit:'kg',record_id:i+1,day:date,line_id:i+1,slip_id:i+1,status:'입력완료'})),
+  dates:[],materials:[],journal:[],adjustments:[],setup:[],blockers:[],drift:[]};
+ const events={},app={},side={},el={addEventListener(){},classList:{toggle(){},remove(){}},setAttribute(){},querySelector(){return null}};
+ const document={...el,addEventListener(k,fn){(events[k]??=[]).push(fn)},querySelector(){return el},querySelectorAll(){return []},getElementById(id){return id==='app'?app:id==='stock-side'?side:id==='stock-search'?null:el}};
+ const ctx={module:{},window:{...el,matchMedia:()=>({matches:false})},document,sessionStorage:{getItem(){}},location:{hash:'#overview'}};
+ require('node:vm').runInNewContext(require('node:fs').readFileSync(__dirname+'/public/app.js','utf8'),ctx);
+ ctx.module.exports(data);
+ const click=dataset=>events.click.forEach(fn=>fn({target:{closest:()=>({dataset,hasAttribute:()=>false})}}));
+ app.innerHTML='preserve';
+ click({product:'2'});
+ assert(side.innerHTML.includes('<h2>딜</h2>'));
+ assert(side.innerHTML.includes('<td>5</td><td data-sold>4</td><td>2,200</td>'));
+ assert(side.innerHTML.includes('3일 이상 2kg'));
+ assert(side.innerHTML.includes('1,857 원/kg'));
+ click({sideDays:'30'});
+ assert.equal(side.innerHTML.split('data-day=').length-1,30);
+ assert.equal(app.innerHTML,'preserve');
 });

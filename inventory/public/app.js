@@ -10,8 +10,8 @@ const safe=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;
 function createInventory(data, server=false){
 const {items,purchaseRecords,receiptLinks,journal,materials,dates}=data;
 const INITIAL_DATE=data.date;
-const state={view:'overview',query:'',searchOpen:false,searchShowAll:true,searchIndex:-1,searchComposing:false,suppressSearchFocus:false,pricePeriod:30,priceStart:'',priceEnd:'',priceOffset:0,priceSize:10,folds:{},flowExpanded:{},selected:4,detailTab:'lots',draft:{},pendingCounts:null,orders:{},adjustments:[],linked:{},date:INITIAL_DATE,dayOpenings:{},rolloverHistory:[],closedDates:new Set(),pendingRollover:null,adjustmentSeq:0,receiptUpdates:[],stockFilter:'all'};
-const names={overview:'오늘 현황',detail:'품목별 흐름',mapping:'품목·단위 연결'};
+const state={view:'overview',query:'',searchOpen:false,searchShowAll:true,searchIndex:-1,searchComposing:false,suppressSearchFocus:false,sideDays:7,folds:{},selected:0,draft:{},pendingCounts:null,orders:{},adjustments:[],linked:{},date:INITIAL_DATE,dayOpenings:{},rolloverHistory:[],closedDates:new Set(),pendingRollover:null,adjustmentSeq:0,receiptUpdates:[],stockFilter:'all'};
+const names={overview:'오늘 현황',mapping:'품목·단위 연결'};
 const pById=id=>items.find(p=>p.id===Number(id))||items[0];
 const linked=p=>state.linked[p.id]??p.linked;
 const waves=p=>state.orders[p.id]||p.waves;
@@ -124,7 +124,7 @@ function stockDisplay(value){
   return Number(value).toLocaleString('en-US',{useGrouping:false,maximumFractionDigits:2});
 }
 function stockCell(p,field,preview){const invalid=preview.errors.some(error=>error.field===field),changed=cellChanged(p,field,preview);return `<input id="stock-${field}-${p.id}" class="qty-input cell-input ${changed?'changed':''}" type="number" ${field==='remaining'?'':'min="0"'} step="any" inputmode="decimal" data-cell="${p.id}" data-field="${field}" value="${safe(stockDisplay(inputCellValue(p,field,preview)))}" aria-invalid="${invalid}" aria-label="${p.name} ${FIELD_LABELS[field]} ${p.unit}" ${field==='remaining'&&fieldAdjustmentLabel(p,preview)?`aria-description="${safe(fieldAdjustmentLabel(p,preview))}"`: ''}>`}
-function stockRowsHtml(){return visibleStockItems().map(p=>{const preview=rowPreview(p),agedQty=agedStockQuantity(p),adjust=fieldAdjustmentLabel(p,preview);return `<tr data-stock-row="${p.id}" class="${preview.remaining<0?'stock-negative':''}"><td class="stock-product"><div class="stock-product-label">${productCell(p)}<span class="aged-stock-slot" data-aged-stock="${p.id}" ${agedQty>0?'':'hidden'}>${agedStockBadge(p,agedQty)}</span>${!linked(p)?'<span class="tag blue">연결 필요</span>':''}</div></td><td class="right">${stockCell(p,'opening',preview)}</td><td class="right">${stockCell(p,'incoming',preview)}</td><td class="right hold-column auto-total"><b data-hand="${p.id}">${fmt(preview.hand,2)}</b></td>${[0,1,2].map(index=>`<td class="right">${stockCell(p,'wave'+index,preview)}</td>`).join('')}<td class="right orders-column auto-total"><b data-order-total="${p.id}">${fmt(preview.ordered,2)}</b></td><td class="right ${stockTone(preview.remaining)}" data-rem="${p.id}">${stockCell(p,'remaining',preview)}</td></tr>`}).join('')||'<tr><td colspan="9" class="empty">검색된 품목이 없습니다.</td></tr>'}
+function stockRowsHtml(){return visibleStockItems().map(p=>{const preview=rowPreview(p),agedQty=agedStockQuantity(p),adjust=fieldAdjustmentLabel(p,preview);return `<tr data-stock-row="${p.id}" class="${state.selected===p.id?'si-active ':''}${preview.remaining<0?'stock-negative':''}"><td class="stock-product"><div class="stock-product-label">${productCell(p)}<span class="aged-stock-slot" data-aged-stock="${p.id}" ${agedQty>0?'':'hidden'}>${agedStockBadge(p,agedQty)}</span>${!linked(p)?'<span class="tag blue">연결 필요</span>':''}</div></td><td class="right">${stockCell(p,'opening',preview)}</td><td class="right">${stockCell(p,'incoming',preview)}</td><td class="right hold-column auto-total"><b data-hand="${p.id}">${fmt(preview.hand,2)}</b></td>${[0,1,2].map(index=>`<td class="right">${stockCell(p,'wave'+index,preview)}</td>`).join('')}<td class="right orders-column auto-total"><b data-order-total="${p.id}">${fmt(preview.ordered,2)}</b></td><td class="right ${stockTone(preview.remaining)}" data-rem="${p.id}">${stockCell(p,'remaining',preview)}</td></tr>`}).join('')||'<tr><td colspan="9" class="empty">검색된 품목이 없습니다.</td></tr>'}
 function updateDraftStatus(){const count=draftChangeCount(),dirty=hasDirtyDraft(),label=document.getElementById('draft-count'),note=document.getElementById('aged-save-note');if(label)label.textContent=count?'변경 '+count+'개':'변경 없음';if(note)note.hidden=!dirty}
 function updateStockRow(p,active=null){const preview=rowPreview(p);document.querySelectorAll(`[data-cell="${p.id}"]`).forEach(input=>{if(input!==active)input.value=stockDisplay(inputCellValue(p,input.dataset.field,preview));if(input.dataset.field==='remaining')input.setAttribute('aria-description',fieldAdjustmentLabel(p,preview));input.classList.toggle('changed',cellChanged(p,input.dataset.field,preview));input.setAttribute('aria-invalid',String(preview.errors.some(error=>error.field===input.dataset.field)))});document.querySelectorAll(`[data-hand="${p.id}"]`).forEach(cell=>cell.textContent=fmt(preview.hand,2));document.querySelectorAll(`[data-order-total="${p.id}"]`).forEach(cell=>cell.textContent=fmt(preview.ordered,2));document.querySelectorAll(`[data-rem="${p.id}"]`).forEach(cell=>{cell.classList.remove('remain-negative','remain-low','remain-normal','remain-high');const tone=stockTone(preview.remaining);if(tone)cell.classList.add(tone)});document.querySelectorAll(`[data-stock-row="${p.id}"]`).forEach(row=>row.classList.toggle('stock-negative',preview.remaining<0));document.querySelectorAll(`[data-adjustment="${p.id}"]`).forEach(note=>{const label=fieldAdjustmentLabel(p,preview);note.textContent=label;note.hidden=!label});document.querySelectorAll(`[data-aged-stock="${p.id}"]`).forEach(slot=>{slot.innerHTML=agedStockBadge(p);slot.hidden=agedStockQuantity(p)<=0});updateDraftStatus()}
 function refreshStockRows(){const txt=document.getElementById('short-txt');if(txt)txt.hidden=state.stockFilter!=='short';const body=document.getElementById('stock-body');if(body)body.innerHTML=stockRowsHtml();updateDraftStatus();document.querySelectorAll('[data-stock-filter]').forEach(button=>{const selected=button.dataset.stockFilter===state.stockFilter;button.classList.toggle('active',selected);button.setAttribute('aria-pressed',String(selected))})}
@@ -134,7 +134,7 @@ function openSearch(){state.searchOpen=true;state.searchShowAll=true;state.searc
 function closeSearch(){state.searchOpen=false;state.searchIndex=-1;updateSearchDropdown()}
 function applySearch(value){state.query=value;state.searchOpen=true;state.searchShowAll=false;state.searchIndex=-1;refreshStockRows();updateSearchDropdown()}
 function focusSearch(){const input=document.getElementById('stock-search');if(input){state.suppressSearchFocus=true;input.focus({preventScroll:true});state.suppressSearchFocus=false}}
-function selectSearchProduct(id){const p=pById(id);state.query=p.name;state.stockFilter='all';state.searchOpen=false;state.searchIndex=-1;const input=document.getElementById('stock-search');if(input)input.value=p.name;refreshStockRows();updateSearchDropdown();focusSearch()}
+function selectSearchProduct(id){const p=pById(id);state.query=p.name;state.stockFilter='all';state.searchOpen=false;state.searchIndex=-1;const input=document.getElementById('stock-search');if(input)input.value=p.name;refreshStockRows();selectSide(id);updateSearchDropdown();focusSearch()}
 function clearSearch(all=false){state.query='';if(all)state.stockFilter='all';const input=document.getElementById('stock-search');if(input)input.value='';state.searchOpen=!all;state.searchShowAll=true;state.searchIndex=-1;refreshStockRows();updateSearchDropdown();focusSearch()}
 function setStockFilter(filter){state.stockFilter=['all','short','old'].includes(filter)?filter:'all';state.query='';state.searchOpen=false;state.searchIndex=-1;if(state.view!=='overview')go('overview');else{const input=document.getElementById('stock-search');if(input)input.value='';refreshStockRows();updateSearchDropdown()}}
 function handleSearchKey(event){if(event.isComposing||event.keyCode===229||state.searchComposing)return;if(!['ArrowDown','ArrowUp','Enter','Escape'].includes(event.key))return;if(event.key==='Escape'){event.preventDefault();closeSearch();return}if(event.key==='Enter'){if(state.searchOpen){const candidate=searchCandidates()[state.searchIndex];if(candidate){event.preventDefault();selectSearchProduct(candidate.id)}}return}event.preventDefault();if(!state.searchOpen){state.searchOpen=true;state.searchShowAll=!state.query;state.searchIndex=-1}const candidates=searchCandidates();if(!candidates.length){updateSearchDropdown();return}state.searchIndex=event.key==='ArrowDown'?(state.searchIndex+1)%candidates.length:(state.searchIndex<=0?candidates.length-1:state.searchIndex-1);updateSearchDropdown();document.getElementById('stock-option-'+candidates[state.searchIndex].id)?.scrollIntoView({block:'nearest'})}
@@ -143,7 +143,7 @@ function sortedItems(){return items.slice().sort((a,b)=>a.name.localeCompare(b.n
 function stockTone(value){return !Number.isFinite(value)?'':value<0?'remain-negative':value<=10?'remain-low':value<=30?'remain-normal':'remain-high'}
 function shortage(){return items.filter(p=>remaining(p)<0)}
 
-function productCell(p){return `<button class="product-link" data-product="${p.id}">${p.name}</button>`}
+function productCell(p){return `<button class="product-link" aria-pressed="${state.selected===p.id}" data-product="${p.id}">${p.name}</button>`}
 function btn(text,action,icon='',cls=''){return `<button type="button" class="btn ${cls}" data-action="${action}">${icon?ic(icon):''}${text}</button>`}
 function stat(label,value,unit,sub,icon,cls='',action=''){return `<${action?'button':'div'} class="stat ${cls} ${action?'interactive':''}" ${action?`data-action="${action}"`:''}><div class="stat-label">${label}${ic(icon)}</div><div class="stat-value">${value}${unit?`<small>${unit}</small>`:''}</div><div class="stat-sub">${sub}</div></${action?'button':'div'}>`}
 function header(title,subtitle,actions='',eyebrow=''){return `<section class="page-head"><div><h1>${title}</h1>${subtitle?`<p>${subtitle}</p>`:''}</div><div class="actions">${actions}</div></section>`}
@@ -212,7 +212,7 @@ function logView(){
  return '<div class="v-entry"><div class="v-row"><strong>#'+b.id+'　'+b.title+'</strong>'+(reason?'<span class="tag">'+reason+'</span>':btn('되돌리기','undo-'+b.id,'','small'))+'</div><div class="cell-note">작업일 '+dateLabel(b.date)+' · '+b.time+(b.cancelTime?' · 취소 '+b.cancelTime:'')+'</div><details><summary>'+new Set(b.lines.map(x=>x.id)).size+'품목 · 변경 내역</summary>'+(b.ignored?.length?'<p>제외 · '+safe(b.ignored.join(', '))+'</p>':'')+b.lines.map(x=>{const p=pById(x.id);return '<div class="v-row"><span>'+p.name+' · '+(x.label||x.w+1+'차')+'</span><b>'+fmt(x.from,8)+' → '+fmt(x.to,8)+p.unit+'</b></div>'}).join('')+'</details></div>'
  }).join('')||'<div class="empty">저장한 수정이나 차수 등록이 없습니다.</div>'),btn('닫기','close-modal'))
 }
-function overview(){const pending=draftChangeCount(),dirty=hasDirtyDraft();return '<div class="stock-workspace overview-workspace">'+header('오늘 현황',`기준일 ${dateLabel(state.date)}`,btn('새로고침','refresh')+btn('되돌리기','journal','clock')+btn('수량 초기화','reset-columns'))+`<div class="summary-strip" aria-label="재고 알림"><button class="summary-item shortage-summary" data-action="open-shortage"><span>주문 부족</span><strong>${shortage().length}<small>품목</small></strong></button><button class="summary-item" data-action="open-aged"><span>3일 이상 재고</span><strong>${agedStockItems().length}<small>품목</small></strong></button></div>${exceptionBar()}<div class="toolbar"><div class="search-combobox" id="stock-search-control"><div class="searchbox">${ic('search')}<input id="stock-search" type="text" placeholder="품목 검색 · 전체 목록" value="${safe(state.query)}" autocomplete="off" spellcheck="false" role="combobox" aria-label="재고 품목 검색" aria-autocomplete="list" aria-expanded="false" aria-controls="stock-search-options"><button type="button" class="search-clear" id="stock-search-clear" data-action="search-clear" aria-label="검색 지우기" ${state.query?'':'hidden'}>${ic('x')}</button></div><div class="search-menu" id="stock-search-panel" hidden><button type="button" class="search-all" data-action="search-all">전체 품목 보기</button><div id="stock-search-options" role="listbox" aria-label="품목 선택"></div></div></div><div class="table-extra"><button id="short-txt" class="btn small" data-action="short-txt" ${state.stockFilter==='short'?'':'hidden'}>부족상품 보기</button></div><div class="stock-filters" role="group" aria-label="재고표 필터">${[['all','전체'],['short','부족'],['old','3일 이상']].map(([value,label])=>`<button type="button" class="stock-filter ${state.stockFilter===value?'active':''}" data-stock-filter="${value}" aria-pressed="${state.stockFilter===value}">${label}</button>`).join('')}</div></div><section class="panel stock-panel"><div class="stock-sheet-scroll" role="region" aria-label="재고표 · 가로로 이동해 전체 열 보기" tabindex="0"><table class="stock-sheet"><colgroup><col class="sheet-col-product"><col class="sheet-col-base"><col class="sheet-col-incoming"><col class="sheet-col-hold"><col class="sheet-col-wave"><col class="sheet-col-wave"><col class="sheet-col-wave"><col class="sheet-col-orders"><col class="sheet-col-remaining"></colgroup><thead><tr><th scope="col">품목</th><th scope="col" class="right">재고</th><th scope="col" class="right">입고</th><th scope="col" class="right hold-column auto-total">보유수량</th><th scope="col" class="right">1차</th><th scope="col" class="right">2차</th><th scope="col" class="right">3차</th><th scope="col" class="right orders-column auto-total">주문수량</th><th scope="col" class="right">남은수량</th></tr></thead><tbody id="stock-body">${stockRowsHtml()}</tbody></table></div><div class="count-bar"><div class="stock-save-status"><strong id="draft-count">${pending?'변경 '+pending+'개':'변경 없음'}</strong><span>${data.autoEnabled?'한국 자정 자동 마감 · 수정한 수량은 자정 전에 저장하세요.':'박스 규격 등록 품목만 5박스 이상 조정 확인'}</span><span id="aged-save-note" class="aged-save-note" ${dirty?'':'hidden'}>요약·3일 알림은 저장 후 반영</span></div><div class="actions">${btn('재고수정','open-count-editor','','small')}${btn('수정 저장','save-count','save','primary')}${btn('확정','rollover','','finish')}</div></div></section>${fold('계산·입력 도움말','<p>재고·입고·1·2·3차·남은수량은 셀에서 수정합니다. 보유수량은 재고 + 입고, 주문수량은 1·2·3차 합계입니다. 남은수량 수정은 보유수량을 바꾸지 않습니다.</p><p>재고·입고 수정은 원본과 별도 조정으로 기록합니다. 남은수량을 직접 입력하면 그 순간의 실사 차이를 보존하고, 이후 주문 변경은 그 차이에 추가로 반영합니다. 빈칸은 그 칸의 수정 취소, 0은 실제 수량 0입니다.</p><p>FIFO는 오래된 입고부터 차감합니다. 증가 조정분은 저장 당시 최근 매입일 평균단가를 적용하며 추정원가로 표시합니다. 늘어난 수량은 수정한 날짜에 배치합니다. 원본 입고일과 매입전표는 바꾸지 않으며, 가격이 없으면 원가는 미확인입니다.</p><p>3일 이상 알림은 주문 반영 후 남은 입고분만 계산하며, 수량 수정으로 추가한 분량은 수정일을 기준으로 합니다. 마감·이월은 남은 LOT의 입고일·단가를 유지하고, 새날의 차수는 0으로 시작합니다. 확정된 수량은 품목별 흐름에서 확인하세요.</p>','stock-help')}</div>`}
+function overview(){const pending=draftChangeCount(),dirty=hasDirtyDraft();return '<div class="stock-workspace overview-workspace">'+header('오늘 현황',`기준일 ${dateLabel(state.date)}`,btn('새로고침','refresh')+btn('되돌리기','journal','clock')+btn('수량 초기화','reset-columns'))+`<div class="stock-columns"><div class="stock-left"><div class="summary-strip" aria-label="재고 알림"><button class="summary-item shortage-summary" data-action="open-shortage"><span>주문 부족</span><strong>${shortage().length}<small>품목</small></strong></button><button class="summary-item" data-action="open-aged"><span>3일 이상 재고</span><strong>${agedStockItems().length}<small>품목</small></strong></button></div>${exceptionBar()}<div class="toolbar"><div class="search-combobox" id="stock-search-control"><div class="searchbox">${ic('search')}<input id="stock-search" type="text" placeholder="품목 검색 · 전체 목록" value="${safe(state.query)}" autocomplete="off" spellcheck="false" role="combobox" aria-label="재고 품목 검색" aria-autocomplete="list" aria-expanded="false" aria-controls="stock-search-options"><button type="button" class="search-clear" id="stock-search-clear" data-action="search-clear" aria-label="검색 지우기" ${state.query?'':'hidden'}>${ic('x')}</button></div><div class="search-menu" id="stock-search-panel" hidden><button type="button" class="search-all" data-action="search-all">전체 품목 보기</button><div id="stock-search-options" role="listbox" aria-label="품목 선택"></div></div></div><div class="table-extra"><button id="short-txt" class="btn small" data-action="short-txt" ${state.stockFilter==='short'?'':'hidden'}>부족상품 보기</button></div><div class="stock-filters" role="group" aria-label="재고표 필터">${[['all','전체'],['short','부족'],['old','3일 이상']].map(([value,label])=>`<button type="button" class="stock-filter ${state.stockFilter===value?'active':''}" data-stock-filter="${value}" aria-pressed="${state.stockFilter===value}">${label}</button>`).join('')}</div></div><section class="panel stock-panel"><div class="stock-sheet-scroll" role="region" aria-label="재고표 · 가로로 이동해 전체 열 보기" tabindex="0"><table class="stock-sheet"><colgroup><col class="sheet-col-product"><col class="sheet-col-base"><col class="sheet-col-incoming"><col class="sheet-col-hold"><col class="sheet-col-wave"><col class="sheet-col-wave"><col class="sheet-col-wave"><col class="sheet-col-orders"><col class="sheet-col-remaining"></colgroup><thead><tr><th scope="col">품목</th><th scope="col" class="right">재고</th><th scope="col" class="right">입고</th><th scope="col" class="right hold-column auto-total">보유수량</th><th scope="col" class="right">1차</th><th scope="col" class="right">2차</th><th scope="col" class="right">3차</th><th scope="col" class="right orders-column auto-total">주문수량</th><th scope="col" class="right">남은수량</th></tr></thead><tbody id="stock-body">${stockRowsHtml()}</tbody></table></div><div class="count-bar"><div class="stock-save-status"><strong id="draft-count">${pending?'변경 '+pending+'개':'변경 없음'}</strong><span>${data.autoEnabled?'한국 자정 자동 마감 · 수정한 수량은 자정 전에 저장하세요.':'박스 규격 등록 품목만 5박스 이상 조정 확인'}</span><span id="aged-save-note" class="aged-save-note" ${dirty?'':'hidden'}>요약·3일 알림은 저장 후 반영</span></div><div class="actions">${btn('재고수정','open-count-editor','','small')}${btn('수정 저장','save-count','save','primary')}${btn('확정','rollover','','finish')}</div></div></section>${fold('계산·입력 도움말','<p>재고·입고·1·2·3차·남은수량은 셀에서 수정합니다. 보유수량은 재고 + 입고, 주문수량은 1·2·3차 합계입니다. 남은수량 수정은 보유수량을 바꾸지 않습니다.</p><p>재고·입고 수정은 원본과 별도 조정으로 기록합니다. 남은수량을 직접 입력하면 그 순간의 실사 차이를 보존하고, 이후 주문 변경은 그 차이에 추가로 반영합니다. 빈칸은 그 칸의 수정 취소, 0은 실제 수량 0입니다.</p><p>FIFO는 오래된 입고부터 차감합니다. 증가 조정분은 저장 당시 최근 매입일 평균단가를 적용하며 추정원가로 표시합니다. 늘어난 수량은 수정한 날짜에 배치합니다. 원본 입고일과 매입전표는 바꾸지 않으며, 가격이 없으면 원가는 미확인입니다.</p><p>3일 이상 알림은 주문 반영 후 남은 입고분만 계산하며, 수량 수정으로 추가한 분량은 수정일을 기준으로 합니다. 마감·이월은 남은 LOT의 입고일·단가를 유지하고, 새날의 차수는 0으로 시작합니다. 품목명을 누르면 저장된 매입·판매 내역을 확인할 수 있습니다.</p>','stock-help')}</div><aside id="stock-side" class="panel" aria-label="품목별 매입과 판매">${sidePanel()}</aside></div></div>`}
 function receiptPriceNote(row,linked){
   if(!linked||!Number.isFinite(row.receiptPrice)||!row.receiptUnit)return '';
   return '<div class="cell-note">매입단가 '+won(row.receiptPrice)+'원/'+safe(row.receiptUnit)+'</div>';
@@ -317,17 +317,6 @@ function inventoryValuation(){let knownValue=0,incomplete=0,valued=0,estimated=0
 
 
 
-function detail(){
-  const p=pById(state.selected),position=netPosition(p),valuationNote=!linked(p)?'품목 연결 필요':position.sourceIssue?'전표 변경 영향 확인':position.unknownQty>0?`원가 미확인 ${fmt(position.unknownQty,8)}${p.unit}`:position.estimatedQty>0?'최근 단가 적용분 포함':'';
-  const alerts=[position.sourceIssue?'전표 변경 영향으로 수량 확인이 필요합니다.':position.shortage>0?'주문 수량 '+fmt(position.shortage,8)+p.unit+' 부족':'',!linked(p)?'품목 연결 후 원가를 확인할 수 있습니다.':position.unknownQty>0?'원가 미확인 수량이 있어 전체 평균원가는 표시하지 않습니다.':''].filter(Boolean);
-  const range=priceRange();
-  return `<section class="flow-period"><div id="range">
-  <div class="flow-bar"><span class="material-picker" data-material-picker><select id="detail-picker" aria-label="품목 선택">${sortedItems().map(x=>`<option value="${x.id}" ${x.id===p.id?'selected':''}>${safe(x.name)}</option>`).join('')}</select></span></div>
-  <div class="flow-tools"><div class="flow-tabs" role="group" aria-label="품목 흐름 조회 기간">${[7,30,90,'custom'].map(n=>`<button type="button" data-price-period="${n}" class="${state.pricePeriod===n?'on':''}" aria-pressed="${state.pricePeriod===n}">${n==='custom'?'직접 선택':'최근 '+n+'일'}</button>`).join('')}</div>${btn('재고 수정','edit-selected','clipboard','primary')}</div>
-  ${state.pricePeriod==='custom'?`<div class="flow-ctrl"><input type="date" aria-label="시작일" id="price-start" value="${safe(range.start)}" max="${state.date}"> ~ <input type="date" aria-label="종료일" id="price-end" value="${safe(range.end)}" max="${state.date}"><button data-action="apply-price-dates">조회</button></div>`:''}
-  </div></section>`+
-  `<div class="stats flow-summary">${stat('남은수량',position.sourceIssue?'—':fmt(remaining(p)),position.sourceIssue?'':p.unit,'입고일별 잔량 보기 ›','box',position.shortage>0?'warn':'','flow-lots')}${stat('남은 재고 평균원가',linked(p)&&position.average!==null?won(position.average):'—',linked(p)&&position.average!==null?`원/${p.unit}`:'',valuationNote,'scale','accent','flow-lots')}</div>${alerts.length?`<div class="flow-alert" role="status">${alerts.join(' ')}</div>`:''}${purchaseHistoryPanel(p,position)}${footer()}`;
-}
 // Purchase price analysis remains independent of stock corrections.
 function priceUnitKey(value){const unit=String(value||'').trim().replace(/\s/g,'').toUpperCase();return ({'박스':'BOX','PACK':'팩','개':'EA'})[unit]||unit}
 function priceInfo(p){return {id:p.id,unit:p.unit,linked:linked(p),receiptMapping:receiptLinks[p.id]||null}}
@@ -350,63 +339,47 @@ function purchaseDailyHistory(p){
  const rows=aggregatePriceDays(priceInfo(p),effectivePriceRecords(priceIndex.get(p.id)||[]));
  return rows.map((row,i)=>({...row,delta:row.price!==null&&rows[i-1]?.price?(row.price/rows[i-1].price-1)*100:null}))
 }
-function trendSeries(p){
- const series=new Map(purchaseDailyHistory(p).map(r=>[r.date,{date:r.date,price:r.price,priceStatus:r.priceStatus,orderQty:null,orderStatus:'unknown'}]));
- for(const record of dates)if(record.totals[p.id]!=null){
-  const daily=record.daily?.[p.id];
-  const converted=daily?.chartOrder!==undefined;
-  const orderQty=converted?daily.chartOrder:record.totals[p.id];
-  series.set(record.fromDate,{...series.get(record.fromDate),date:record.fromDate,orderQty,converted,orderStatus:orderQty==null?'unknown':'confirmed'});
- }
- series.set(state.date,{...series.get(state.date),date:state.date,orderQty:ordered(p),orderStatus:'confirmed'});
- return [...series.values()].sort((a,b)=>a.date.localeCompare(b.date))
-}
-function priceRange(){if(state.pricePeriod==='custom'&&state.priceStart&&state.priceEnd)return {start:state.priceStart,end:state.priceEnd};const days=[7,30,90].includes(Number(state.pricePeriod))?Number(state.pricePeriod):30;return {start:dayAfter(state.date,1-days),end:state.date}}
-function priceAggregate(rows,unit){const quantity=sumQuantity(rows.map(row=>row.quantity)),amount=rows.reduce((sum,row)=>sum+row.amount,0),valid=rows.every(row=>(row.synthetic||row.basisValid)&&priceUnitKey(row.recordUnit)===priceUnitKey(unit));return {quantity,amount,price:quantity>0&&valid?amount/quantity:null,count:rows.length}}
-function purchasePriceSummary(p,range=priceRange()){const unit=receiptLinks[p.id]?.record_unit||p.unit,history=purchaseDailyHistory(p).filter(row=>row.date<=range.end),daily=history.filter(row=>row.date>=range.start),last=history.at(-1)||null,previous=history.at(-2)||null,windows=Object.fromEntries([7,30].map(days=>[days,priceAggregate(history.filter(row=>row.date>=dayAfter(range.end,1-days)),unit)]));return {unit,history,daily,last,previous,windows,total:priceAggregate(daily,unit)}}
-function priceChange(value){if(value===null||!Number.isFinite(value))return '<span class="muted">—</span>';const rounded=Math.round(value*10)/10;if(rounded===0)return '<span class="muted">변동 없음</span>';return `<span class="price-change ${rounded>0?'up':'down'}">${rounded>0?'▲':'▼'} ${fmt(Math.abs(rounded),1)}%</span>`}
-function priceCard(label,row,unit,caption){return `<div class="price-card"><span>${label}</span><strong>${row?.price!==null&&Number.isFinite(row?.price)?won(row.price):'—'}${row?.price!==null&&Number.isFinite(row?.price)?`<small>원/${safe(unit)}</small>`:''}</strong><small>${caption}</small></div>`}
-function purchaseRecordFold(p){const rows=purchaseRowsFor(p);return fold('전표별 매입 내역',`<section class="panel"><div class="panel-head"><div><h2>기준일 매입 내역</h2><p>${dateLabel(state.date)} · 당일 전표만</p></div><div class="actions"><button class="btn small" data-receipts="${p.id}">전표 내역</button>${btn('CSV 내려받기','export-lots','download','small')}</div></div><div class="table-wrap"><table><thead><tr><th>전표</th><th class="right">최종 기록수량</th><th class="right">단가</th><th class="right">금액</th></tr></thead><tbody>${rows.map(row=>`<tr><td><b>${safe(row.slip_number)}</b><div class="cell-note">${row.day}</div></td><td class="right">${fmt(row.quantity,8)} ${safe(row.unit)}</td><td class="right">${won(row.amount/row.quantity)}원/${safe(row.unit)}</td><td class="right">${won(row.amount)}원</td></tr>`).join('')||'<tr><td colspan="4" class="empty">이 기준일의 매입 전표가 없습니다.</td></tr>'}</tbody></table></div></section>`,'purchase-records-'+p.id)}
-function flowDayRows(p,range){
- const purchases=new Map(purchaseDailyHistory(p).map(r=>[r.date,r]));
- const ledger=new Map();
- for(const day of dates){
-  const snapshot=day.daily?.[p.id];
-  if(snapshot)ledger.set(day.fromDate,snapshot);
- }
- ledger.set(state.date,{opening:opening(p),incoming:incoming(p),onhand:onhand(p),
-   ordered:ordered(p),remaining:remaining(p),adjustment:sourceAdjustment(p,'count')});
- return [...new Set([...purchases.keys(),...ledger.keys()])]
-  .filter(date=>date>=range.start&&date<=range.end).sort().reverse()
-  .map(date=>({date,purchase:purchases.get(date),daily:ledger.get(date)}));
-}
-function flowDayDetails(p,row){
-  const {purchase,daily}=row,money=purchase?won(purchase.amount)+'원':'—';
-  const status=!daily?'재고 기록 없음':row.date===state.date?'진행 중':'마감 완료';
-  const adjustment=daily?.adjustment?` · 실사 조정 ${fmt(daily.adjustment,8)} ${safe(daily.unit||p.unit)}`:'';
-  const receiptRows=purchase?.sourceRows||[];
-  const purchaseDetails=receiptRows.length?`<div class="flow-subtitle">매입전표</div><div class="table-wrap"><table class="lot-originals"><thead><tr><th>전표</th><th class="right">기록수량</th><th class="right">단가</th><th class="right">금액</th></tr></thead><tbody>${receiptRows.map(receipt=>`<tr><td>${safe(receipt.slip_number||'매입 기록')}</td><td class="right">${fmt(receipt.quantity,8)} ${safe(receipt.unit||purchase.recordUnit)}</td><td class="right">${receipt.quantity>0?won(receipt.amount/receipt.quantity)+'원':'—'}</td><td class="right">${won(receipt.amount)}원</td></tr>`).join('')}</tbody></table></div>`:'';
-  return `<div class="flow-day-details"><div class="flow-day-meta"><span>매입금액 <b>${money}</b></span>${purchase?`<span>직전 매입일 대비 ${priceChange(purchase.delta)}</span>`:''}<span>${status}${adjustment}</span></div>${purchaseDetails}</div>`;
-}
-function flowTableRows(p,rows){
- const display=value=>Number.isFinite(value)?fmt(value,2):'—';
- return rows.map(row=>{
-  const {daily,purchase,date}=row,key=p.id+'-'+date,expanded=!!state.flowExpanded[key];
-  return `<tr class="${date===state.date?'flow-current':''}"><td><button type="button" class="flow-date-toggle" data-flow-date="${safe(key)}" aria-controls="flow-day-${safe(key)}" aria-expanded="${expanded}">${dateLabel(date)}${daily?.unit&&daily.unit!==p.unit?" ("+safe(daily.unit)+")":""} <span class="flow-toggle-mark">${expanded?'−':'＋'}</span></button></td>
-  ${['opening','incoming','onhand','ordered'].map(k=>`<td class="right">${display(daily?.[k])}</td>`).join('')}
-  <td class="right ${daily?.remaining<0?'flow-short':''}"><b>${display(daily?.remaining)}</b></td>
-  <td class="right">${Number.isFinite(purchase?.price)?won(purchase.price):'—'}</td></tr>
-  <tr id="flow-day-${safe(key)}" class="flow-detail-row" ${expanded?'':'hidden'}><td colspan="7">${flowDayDetails(p,row)}</td></tr>`;
+// Read the saved ledger. Selecting a product must never rebuild editable rows.
+function sidePanel(){
+ const p=items.find(x=>x.id===state.selected);
+ if(!p)return '<div class="empty">표시할 품목이 없습니다.</div>';
+ const unit=safe(p.unit), pos=netPosition(p), valid=linked(p)&&!pos.sourceIssue;
+ const aged=agedStockQuantity(p), price=v=>Number.isFinite(v)?won(v):'—';
+ const purchases=new Map(purchaseDailyHistory(p).map(x=>[x.date,x]));
+ const history=new Map(dates.map(x=>[x.fromDate,x]));
+ const daily=Array.from({length:state.sideDays},(_,i)=>{
+   const date=dayAfter(state.date,-i), day=history.get(date), row=day?.daily?.[p.id];
+   const sold=i===0?ordered(p):row?.chartOrder!==undefined?row.chartOrder:row?.ordered??day?.totals?.[p.id];
+   const buy=purchases.get(date);
+   const converted=buy?.basisValid?receiptConversion(p,{raw_material_id:p.id,unit:buy.recordUnit,quantity:buy.quantity,amount:buy.amount}):null;
+   const incoming=converted?fmt(converted.stock_quantity):buy?'—':Number.isFinite(sold)?'0':'—';
+   return `<tr data-day="${date}"><td>${date.slice(5).replace('-','.')}</td><td>${incoming}</td><td data-sold>${Number.isFinite(sold)?fmt(sold):'—'}</td><td>${price(converted?.stock_price)}</td></tr>`;
  }).join('');
+ const lots=valid?pos.groups.filter(g=>g.quantity>0).map(g=>{
+   const age=g.stockDate?lotAge(g):null;
+   return `<tr><td>${safe(g.date)}</td><td class="${age>=3?'older':''}">${age==null?'—':age+'일'}</td><td>${fmt(g.quantity)}</td><td>${price(g.average)}${g.estimatedQty>0?' (추정)':''}</td></tr>`;
+ }).join(''):'';
+ return `<div class="si-head"><h2>${safe(p.name)}</h2>${aged>0?'<span class="tag orange">3일 이상 '+fmt(aged)+unit+'</span>':''}</div>
+ <div class="si-stats"><div>남은수량<strong class="${remaining(p)<0?'red':''}">${fmt(remaining(p))} ${unit}</strong></div>
+ <div>현재 재고 평균단가<strong>${valid&&pos.average!=null?price(pos.average)+' 원/'+unit+(pos.estimatedQty>0?' (추정)':''):'—'}</strong></div></div>
+ <div class="si-head"><h3>일자별 매입·판매</h3><div class="si-tabs">${[7,30].map(n=>'<button type="button" data-side-days="'+n+'" aria-pressed="'+(state.sideDays===n)+'">'+n+'일</button>').join('')}</div></div>
+ <div class="si-scroll"><table><thead><tr><th>일자</th><th>입고수량</th><th>판매수량</th><th>매입 평균단가</th></tr></thead><tbody>${daily}</tbody></table></div>
+ <div class="si-note">수량 ${unit} · 단가 원/${unit} · 판매는 1~3차 주문 합계 · 저장 기준</div>
+ <h3>입고일별 잔량</h3>
+ ${lots?'<div class="si-scroll si-lots"><table><thead><tr><th>입고일</th><th>경과일</th><th>남은수량</th><th>평균단가</th></tr></thead><tbody>'+lots+'</tbody></table></div>':'<div class="si-note">'+(valid?'남은 재고 없음':'품목 연결 또는 전표 확인 필요')+'</div>'}
+ ${pos.unknownQty>0?'<div class="si-note">원가 미확인 '+fmt(pos.unknownQty)+unit+'</div>':''}`;
 }
-function purchaseHistoryPanel(p,position=netPosition(p)){
-  const range=priceRange(),summary=purchasePriceSummary(p,range),historyRows=flowDayRows(p,range),size=[10,20,50,100].includes(state.priceSize)?state.priceSize:10,total=historyRows.length,offset=Math.min(Math.max(0,state.priceOffset||0),Math.max(0,Math.floor((total-1)/size)*size)),rows=historyRows.slice(offset,offset+size);
-  const series=trendSeries(p);
-  const note=series.some(r=>r.converted&&r.date>=range.start&&r.date<=range.end)
-   ?'<p class="trend-example-note">그래프는 주문량을 현재 재고 단위로 환산합니다. 환산할 수 없는 날짜는 미확인으로 표시합니다. 아래 표는 마감 당시 수량입니다.</p>':'';
-  const graph=(window.InventoryTrend?.render({name:p.name,unit:p.unit,priceUnit:summary.unit,asOf:state.date,startDate:range.start,endDate:range.end,hideRangeControls:true,hideDataTable:true,daily:summary.daily,series,priceLabel:'평균 매입단가'})||'<div class="empty">그래프를 준비하고 있습니다.</div>')+note;
-  const comparison=`<div class="price-set" aria-label="매입단가 비교">${priceCard('최근 매입단가',summary.last,summary.unit,summary.last?dateLabel(summary.last.date):'매입 기록 없음')}${priceCard('직전 매입단가',summary.previous,summary.unit,summary.previous?dateLabel(summary.previous.date):'이전 매입 없음')}${priceCard('최근 7일 평균',summary.windows[7],summary.unit,'종료일 기준 · '+summary.windows[7].count+'일 매입')}${priceCard('최근 30일 평균',summary.windows[30],summary.unit,'종료일 기준 · '+summary.windows[30].count+'일 매입')}</div>`;
-  return `<div class="price-workspace flow-workspace">${graph}<section class="panel flow-daily-panel"><div class="panel-head"><h2>날짜별 흐름</h2><span class="small muted">수량 ${safe(p.unit)} · 평균 매입단가 원/${safe(summary.unit)}</span></div><div class="flow-table-note">작업일은 현재 수량, 지난 날짜는 마감 수량입니다. 날짜를 누르면 실사 조정과 전표를 확인할 수 있습니다.</div><div class="table-wrap"><table class="flow-daily-table daily-ledger"><thead><tr><th>날짜</th>${['재고','입고','보유수량','주문수량','남은수량','평균 매입단가'].map(label=>`<th class="right">${label}</th>`).join('')}</tr></thead><tbody>${flowTableRows(p,rows)||'<tr><td colspan="7" class="empty">조회 기간에 기록이 없습니다.</td></tr>'}</tbody></table></div><div class="price-pagination"><label>기록 표시 <select class="select" id="price-page-size" aria-label="기간 내 기록 표시 개수">${[10,20,50,100].map(n=>`<option value="${n}" ${size===n?'selected':''}>${n}개</option>`).join('')}</select></label><span>${total?offset+1:0}–${Math.min(offset+size,total)} / ${total}일</span><div class="actions"><button class="btn small" data-price-offset="${Math.max(0,offset-size)}" ${offset===0?'disabled':''}>이전</button><button class="btn small" data-price-offset="${offset+size}" ${offset+size>=total?'disabled':''}>다음</button></div></div></section><p class="trend-example-note">재고 기록이 없는 날짜는 — 로 표시합니다. 음수로 마감한 수량은 다음 날 0으로 이월합니다.</p><div class="flow-support">${fold('단가 비교',comparison,'flow-price-comparison')}${purchaseRecordFold(p)}${fold('수정 이력',changesPanel(p),'flow-changes-'+p.id)}${fold('계산 기준','<p>보유수량은 재고 + 입고입니다. 남은수량에 입력한 차이는 별도로 기록하며, 이후 주문 변경과 마감·이월에 한 번만 반영합니다.</p><p>오래된 입고일부터 사용한 것으로 계산합니다. 수량 수정으로 추가한 분량은 수정일에 배치하고, 날짜별 남은수량과 3일 이상 알림도 이 날짜를 기준으로 합니다. 실제 매입전표는 변경하지 않습니다.</p><p>평균 매입단가는 날짜별 매입금액 합계 ÷ 기록수량 합계입니다. 재고 평균원가는 현재 남아 있는 물량의 가중평균이며, 수정 증가분에는 저장 당시 최근 매입일 단가를 적용합니다.</p><p>매입 없는 날의 단가는 비워 두고 확인된 주문량만 표시합니다. 원가 미확인분이 있으면 전체 재고 평균원가는 계산하지 않습니다.</p>','flow-help')}</div></div>`;
+function selectSide(id,scroll=false){
+ const panel=document.getElementById('stock-side');
+ if(!panel||!items.some(p=>p.id===Number(id)))return;
+ state.selected=Number(id);
+ panel.innerHTML=sidePanel();
+ document.querySelectorAll('[data-stock-row]').forEach(row=>{
+   const on=Number(row.dataset.stockRow)===state.selected;
+   row.classList.toggle('si-active',on);
+   row.querySelector('.product-link')?.setAttribute('aria-pressed',String(on));
+ });
+ if(scroll&&window.matchMedia('(max-width:1259px)').matches)panel.scrollIntoView({block:'nearest'});
 }
 function purchaseTotal(){return effectivePurchaseRecords().reduce((sum,row)=>sum+row.amount,0)}
 function purchaseRowsFor(p){return effectivePurchaseRecords().filter(row=>receiptProduct(row)?.id===p.id)}
@@ -422,7 +395,7 @@ function confirmRollover(){if(state.pendingRollover&&!rolloverBlocked())write('c
 function rolloverRowDetails(row){const position=row.position,amount=row.value===null?'미확인':won(row.value)+'원',average=row.average===null?'—':won(row.average)+'원/'+row.unit;return `<div class="rollover-row-content"><p>재고금액 <b>${amount}</b> · 평균원가 <b>${average}</b>${!row.linked?' · 당시 품목 연결 미확인':''}${position.unknownQty>0?' · 원가 미확인 '+fmt(position.unknownQty,8)+safe(row.unit):''}${position.estimatedQty>0?' · 추정원가 포함':''}${position.unknownDateQty>0?' · 입고일 미확인 '+fmt(position.unknownDateQty,8)+safe(row.unit):''}</p><table class="lot-originals"><thead><tr><th>입고일 / 입고 내역</th><th class="right">주문 전</th><th class="right">주문 반영</th><th class="right">마감 잔량</th><th class="right">적용 원가</th></tr></thead><tbody>${position.lots.map(lot=>`<tr><td><b>${lotDate(lot)?dateLabel(lotDate(lot)):'날짜 미확인'}</b><div class="cell-note">${safe(lot.slip)}${lot.carried?' · 이월':''}${lot.estimated?' · 최근 단가 적용':''}${lot.priceSnapshot?' · 가격 기준 '+dateLabel(lot.priceSnapshot.priceDate):''}</div>${receiptPriceNote(lot,row.linked)}</td><td class="right">${fmt(lot.beforeQty??lot.qty,8)}</td><td class="right">${fmt(lot.usedQty||0,8)}</td><td class="right">${fmt(lot.qty,8)}</td><td class="right">${row.linked&&Number.isFinite(lot.price)?won(lot.price)+'원/'+safe(row.unit):'미확인'}</td></tr>`).join('')||'<tr><td colspan="5" class="empty">보관된 입고분이 없습니다.</td></tr>'}</tbody></table>${row.adjustments.length?`<h3>당일 수정</h3><table class="lot-originals"><thead><tr><th>저장 시각 (한국시간)</th><th>항목</th><th class="right">수정 전</th><th class="right">수정 후</th><th>확인</th></tr></thead><tbody>${row.adjustments.map(change=>`<tr><td>${change.savedAt?safe(seoulTime(change.savedAt)):'기록'}</td><td>${eventLabel(change)}</td><td class="right">${eventValue(change)}</td><td class="right">${eventValue(change,true)}</td><td>${change.largeConfirmed?'5박스 이상 확인':'바로 저장'}</td></tr>`).join('')}</tbody></table>`:'<p class="small muted">당일 재고 수정 없음</p>'}</div>`}
 function rolloverHistoryTable(snapshot){return `<div class="table-wrap"><table class="rollover-history-table"><thead><tr><th>품목</th><th class="right">재고</th><th class="right">입고</th><th class="right">보유수량</th><th class="right">1차</th><th class="right">2차</th><th class="right">3차</th><th class="right">주문수량</th><th class="right">남은수량</th></tr></thead><tbody>${snapshot.rows.map(row=>`<tr><td><button class="product-link history-toggle" data-history-row="${row.id}" aria-expanded="false" aria-controls="rollover-row-${row.id}">${safe(row.name)} <span aria-hidden="true">＋</span></button></td><td class="right">${fmt(row.opening,8)}</td><td class="right">${fmt(row.incoming,8)}</td><td class="right"><b>${fmt(row.onhand,8)}</b></td>${row.waves.map(n=>`<td class="right">${fmt(n,8)}</td>`).join('')}<td class="right">${fmt(row.ordered,8)}</td><td class="right ${row.remaining<0?'stock-out':''}"><b>${fmt(row.remaining,8)}</b>${row.adjustment?`<div class="cell-note">수량 조정 ${row.adjustment>0?'+':''}${fmt(row.adjustment,8)}</div>`:''}</td></tr><tr id="rollover-row-${row.id}" hidden><td colspan="9">${rolloverRowDetails(row)}</td></tr>`).join('')}</tbody></table></div>`}
 async function showRolloverHistory(day=null){const snapshot=await getDay(day||dates[0].fromDate);if(!snapshot){toast('아직 이월한 기록이 없습니다.');return}modal('이월 이력 · 읽기 전용',`<label class="history-date-field">마감한 기준일 <select class="select" id="rollover-history-date" aria-label="마감 기록 날짜 선택">${state.rolloverHistory.map(row=>`<option value="${row.fromDate}" ${row.fromDate===snapshot.fromDate?'selected':''}>${dateLabel(row.fromDate)} → ${dateLabel(row.toDate)}</option>`).join('')}</select></label><p class="small muted">${snapshot.automatic?'자동 마감':'수동 마감'} ${safe(seoulTime(snapshot.closedAt))} · 품목을 누르면 입고·수정 내역을 볼 수 있습니다.</p>${rolloverHistoryTable(snapshot)}`,btn('닫기','close-modal'),true)}
-function render(){if(embeddedInventory&&(!data.active||state.view==="mapping")){document.getElementById("app").innerHTML=alertsHtml()+'<section class="panel" style="padding:24px"><h2>재고 상품관리</h2><p>등록할 상품을 선택한 뒤 재고관리를 시작하세요.</p><a class="btn primary" href="/inventory/products" target="_top">재고 상품관리 열기</a></section>';hydrate();return}if(!data.active)state.view="mapping";document.querySelectorAll('details[data-fold]').forEach(e=>state.folds[e.dataset.fold]=e.open);const focus=document.activeElement?.id,ss=document.activeElement?.selectionStart,se=document.activeElement?.selectionEnd;const views={overview,detail,mapping};state.view=resolveView(state.view);document.getElementById('app').innerHTML=alertsHtml()+views[state.view]();mountFlowPicker();document.getElementById('breadcrumb').textContent=names[state.view];document.getElementById('basis-date').textContent='기준일 '+dateLabel(state.date);document.querySelectorAll('[data-view]').forEach(b=>{b.classList.toggle('active',b.dataset.view===state.view);if(b.dataset.view===state.view)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current')});document.getElementById('nav-shortage').textContent=shortage().length;const mappingCount=data.active?data.setup.filter(x=>!x.id).length:data.seed.length-items.length;document.getElementById('nav-mapping').textContent=mappingCount;document.getElementById('nav-mapping').hidden=!mappingCount;hydrate();if(state.view==='overview')updateSearchDropdown();window.InventoryTrend?.mount(document.getElementById('app'));if(focus){const e=document.getElementById(focus);if(e){e.focus();if(typeof e.setSelectionRange==='function'&&ss!==null)try{e.setSelectionRange(ss,se)}catch{}}}}
+function render(){if(embeddedInventory&&(!data.active||state.view==="mapping")){document.getElementById("app").innerHTML=alertsHtml()+'<section class="panel" style="padding:24px"><h2>재고 상품관리</h2><p>등록할 상품을 선택한 뒤 재고관리를 시작하세요.</p><a class="btn primary" href="/inventory/products" target="_top">재고 상품관리 열기</a></section>';hydrate();return}if(!data.active)state.view="mapping";document.querySelectorAll('details[data-fold]').forEach(e=>state.folds[e.dataset.fold]=e.open);const focus=document.activeElement?.id,ss=document.activeElement?.selectionStart,se=document.activeElement?.selectionEnd;const views={overview,mapping};state.view=resolveView(state.view);document.getElementById('app').innerHTML=alertsHtml()+views[state.view]();document.getElementById('breadcrumb').textContent=names[state.view];document.getElementById('basis-date').textContent='기준일 '+dateLabel(state.date);document.querySelectorAll('[data-view]').forEach(b=>{b.classList.toggle('active',b.dataset.view===state.view);if(b.dataset.view===state.view)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current')});document.getElementById('nav-shortage').textContent=shortage().length;const mappingCount=data.active?data.setup.filter(x=>!x.id).length:data.seed.length-items.length;document.getElementById('nav-mapping').textContent=mappingCount;document.getElementById('nav-mapping').hidden=!mappingCount;hydrate();if(state.view==='overview')updateSearchDropdown();if(focus){const e=document.getElementById(focus);if(e){e.focus();if(typeof e.setSelectionRange==='function'&&ss!==null)try{e.setSelectionRange(ss,se)}catch{}}}}
 function resolveView(view){return Object.hasOwn(names,view)?view:'overview'}
 function go(view){if(setupDirty){toast('설정을 먼저 저장하거나 새로고침하세요.');return}view=resolveView(view);if(embeddedInventory&&view==="mapping"){window.top.location.href="/inventory/products";return}state.view=view;state.searchOpen=false;document.getElementById('sidebar').classList.remove('open');history.replaceState(null,'','#'+view);render();window.scrollTo({top:0,behavior:'instant'})}
 let toastTimer;function toast(text){const el=document.getElementById('toast');el.textContent=text;el.hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>el.hidden=true,4800)}
@@ -655,103 +628,15 @@ document.querySelector('.brand').addEventListener('click',e=>{e.preventDefault()
 document.getElementById('menu-toggle').addEventListener('click',()=>document.getElementById('sidebar').classList.toggle('open'));
 document.getElementById('about-button').addEventListener('click',about);
 document.getElementById('modal-close').addEventListener('click',closeModal);
-  const normalize = value => value.normalize('NFKC').toLocaleLowerCase('ko-KR').replace(/\s+/g, '');
-  const matches = (value, query) => query.split(/\s+/).filter(Boolean).every(part => normalize(value).includes(normalize(part)));
-  let activePicker = null;
-  let nextId = 0;
-  // Keep the original select for no-JS fallback and as the submitted ID.
-  function mountFlowPicker(){
-    activePicker?.close();
-    document.querySelectorAll('.picker-list').forEach(node=>node.remove());
-    const picker=document.querySelector('[data-material-picker]');
-    if(!picker?.hasAttribute?.('data-material-picker'))return;
-    const select = picker.querySelector('select');
-    const options = Array.from(select.options).filter(o => o.value !== '').map(o => ({value:o.value, name:o.textContent.trim()}));
-    const input = document.createElement('input');
-    const list = document.createElement('div');
-    const id = `material-options-${++nextId}`;
-    input.type = 'text';input.autocomplete = 'off';input.spellcheck = false;
-    input.placeholder = '원물명 검색';input.setAttribute('aria-label', select.getAttribute('aria-label') || '원물 선택');
-    input.setAttribute('role','combobox');input.setAttribute('aria-autocomplete','list');input.setAttribute('aria-controls',id);input.setAttribute('aria-expanded','false');
-    input.required = select.required;input.dataset.pickerSearch = '';
-    list.id = id;list.className = 'picker-list';list.setAttribute('role','listbox');list.hidden = true;
-    picker.append(input);(picker.closest("dialog")||document.body).append(list);picker.classList.add('enhanced');
-    select.hidden = true;select.required = false;
-    let visible = [], cursor = -1, composing = false, committed = select.value;
-    const current = () => options.find(o => o.value === committed);
-    const showValue = () => {input.value = current()?.name ?? '';select.value = committed;validate();};
-    function validate() {
-      const match = options.find(o => o.name === input.value.trim());
-      select.value = match?.value ?? '';
-
-      input.setCustomValidity(match ? '' : '목록에서 원물을 선택하세요.');
-      return match;
-    }
-    function position() {
-      if (list.hidden) return;
-      const r = input.getBoundingClientRect();
-      if (r.bottom < 0 || r.top > window.innerHeight || !r.width) {close();return;}
-      const below = window.innerHeight-r.bottom-8, above=r.top-8;
-      const up = below<180 && above>below;
-      list.style.width = `${r.width}px`;list.style.left = `${r.left}px`;
-      list.style.maxHeight = `${Math.max(45,Math.min(260,up?above:below))}px`;
-      list.style.top = up?'auto':`${r.bottom+3}px`;
-      list.style.bottom = up?`${window.innerHeight-r.top+3}px`:'auto';
-    }
-    function highlight(index) {
-      cursor=index;
-      Array.from(list.querySelectorAll('[role=option]')).forEach((o,i)=>o.classList.toggle('active',i===cursor));
-      const item=list.querySelectorAll('[role=option]')[cursor];
-      if(item){input.setAttribute('aria-activedescendant',item.id);item.scrollIntoView({block:'nearest'});}
-      else input.removeAttribute('aria-activedescendant');
-    }
-    function close() {list.hidden=true;input.setAttribute('aria-expanded','false');input.removeAttribute('aria-activedescendant');if(activePicker===control)activePicker=null;}
-    function choose(option) {committed=option.value;showValue();close();select.dispatchEvent(new Event('change',{bubbles:true}));}
-    function render(query) {
-      if(activePicker && activePicker!==control)activePicker.close();
-      activePicker=control;visible=options.filter(o=>matches(o.name,query));cursor=-1;list.replaceChildren();
-      visible.forEach((o,i)=>{
-        const item=document.createElement('div');item.id=`${id}-${i}`;item.className='picker-option';item.textContent=o.name;item.setAttribute('role','option');item.setAttribute('aria-selected',String(o.value===select.value));
-        item.addEventListener('pointerdown',e=>e.preventDefault());item.addEventListener('click',()=>{choose(o);input.focus();});list.append(item);
-      });
-      if(!visible.length){const empty=document.createElement('div');empty.className='picker-empty';empty.textContent='검색 결과 없음';list.append(empty);}
-      list.hidden=false;input.setAttribute('aria-expanded','true');position();
-      input.removeAttribute('aria-activedescendant');
-    }
-    const control={close,position,picker,list};
-    function open(){if(list.hidden){render(input.value===current()?.name?'':input.value.trim());}}
-    input.addEventListener('focus',()=>{open();input.select();});
-    input.addEventListener('click',open);
-    input.addEventListener('input',()=>{validate();render(input.value.trim());});
-    input.addEventListener('compositionstart',()=>{composing=true;});
-    input.addEventListener('compositionend',()=>{composing=false;validate();render(input.value.trim());});
-    input.addEventListener('keydown',e=>{
-      if(composing || e.isComposing || e.keyCode===229)return;
-      if(e.key==='Escape'){e.preventDefault();showValue();close();return;}
-      if(e.key==='ArrowDown'||e.key==='ArrowUp'){
-        e.preventDefault();open();if(visible.length)highlight(cursor<0?(e.key==='ArrowDown'?0:visible.length-1):(cursor+(e.key==='ArrowDown'?1:-1)+visible.length)%visible.length);return;
-      }
-      if(e.key==='Enter'&&!list.hidden){e.preventDefault();const option=visible[cursor]||validate()||(visible.length===1?visible[0]:null);if(option)choose(option);else input.reportValidity();}
-    });
-    input.addEventListener('blur',()=>{showValue();close();});
-    select.addEventListener('preset',()=>{committed=select.value;showValue();});
-    showValue();
-  }
-  document.addEventListener('pointerdown',e=>{if(activePicker&&!activePicker.picker.contains(e.target)&&!activePicker.list.contains(e.target))activePicker.close();});
-  window.addEventListener('resize',()=>activePicker?.position());
-  window.addEventListener('scroll',e=>{if(activePicker&&(!(e.target instanceof Node)||!activePicker.list.contains(e.target)))activePicker.position();},true);
 document.getElementById('modal').addEventListener('cancel',()=>{state.pendingRollover=null;state.pendingCounts=null});
 document.addEventListener('click',e=>{const el=e.target.closest('button');if(!el)return;
 if(el.dataset.searchProduct){selectSearchProduct(el.dataset.searchProduct);return}
-if(el.dataset.flowDate){const key=el.dataset.flowDate,row=document.getElementById('flow-day-'+key);if(row){state.flowExpanded[key]=!state.flowExpanded[key];row.hidden=!state.flowExpanded[key];el.setAttribute('aria-expanded',String(state.flowExpanded[key]));el.querySelector('.flow-toggle-mark').textContent=state.flowExpanded[key]?'−':'＋'}return}
-if(el.dataset.pricePeriod){const range=priceRange();state.pricePeriod=el.dataset.pricePeriod==='custom'?'custom':Number(el.dataset.pricePeriod);if(state.pricePeriod==='custom'){state.priceStart=range.start;state.priceEnd=range.end}state.priceOffset=0;render();return}
-if(el.dataset.priceOffset!==undefined){state.priceOffset=Math.max(0,Number(el.dataset.priceOffset)||0);render();return}
-if(el.dataset.product){state.priceOffset=0;state.selected=Number(el.dataset.product);state.detailTab='lots';go('detail');return}
+if(el.dataset.sideDays){state.sideDays=Number(el.dataset.sideDays)===30?30:7;selectSide(state.selected);return}
+if(el.dataset.product){selectSide(el.dataset.product,true);return}
 if(el.dataset.historyRow){const row=document.getElementById('rollover-row-'+el.dataset.historyRow);row.hidden=!row.hidden;el.setAttribute('aria-expanded',String(!row.hidden));const indicator=el.querySelector('span');if(indicator)indicator.textContent=row.hidden?'＋':'−';return}
 if(el.dataset.stockFilter){setStockFilter(el.dataset.stockFilter);return}
-if(el.dataset.detailTab){state.detailTab=el.dataset.detailTab;render();return}
 if(el.dataset.receipts){receipts(el.dataset.receipts);return}
-if(el.dataset.receiptProduct){closeModal();state.selected=Number(el.dataset.receiptProduct);state.detailTab='lots';go('detail');return}
+if(el.dataset.receiptProduct){closeModal();selectSide(el.dataset.receiptProduct,true);return}
 const action=el.dataset.action;if(!action)return;
 if(action==='missing'){showMissing();return}
 if(action==='short-txt')return picklist();
@@ -790,18 +675,12 @@ if(action==='search-all'){clearSearch(true);return}
 if(action==='open-shortage'){setStockFilter('short');return}
 if(action==='open-aged'){setStockFilter('old');return}
 if(action==='mapping-from-modal'){closeModal();go('mapping');return}
-if(action==='receipt-detail'){closeModal();state.selected=1;state.detailTab='lots';go('detail');return}
+if(action==='receipt-detail'){closeModal();selectSide(state.selected,true);return}
 if(action==='stock-unchecked'){state.query='';state.stockFilter='all';go('stock');return}
-if(action==='flow-lots'){
- const p=pById(state.selected),pos=netPosition(p);
- modal(safe(p.name)+' · 입고일별 잔량',lotDayTable(p,{...pos,groups:pos.groups.filter(g=>g.quantity>0)})+'<p class="small muted">같은 날 매입한 상품은 총매입금액을 총입고수량으로 나눠 원가를 계산합니다. 오래된 입고분부터 차감하며 같은 날의 전표별 잔량은 등록 순서로 표시합니다.<br>최초 기초재고는 실제 입고일을 알 수 없어 이월 기준일로 표시합니다.</p>','',true);return
-}
-if(action==='edit-selected'){state.query=pById(state.selected).name;state.stockFilter='all';go('stock');return}
 if(action==='open-count-editor')return countEditor.open();
 if(action==='rollover'){startRollover();return}
 if(action==='confirm-rollover'){confirmRollover();return}
 if(action==='rollover-history'){showRolloverHistory();return}
-if(action==='apply-price-dates'){const start=document.getElementById('price-start').value,end=document.getElementById('price-end').value;if(!start||!end||start>end||end>state.date){toast('시작일과 종료일을 확인해 주세요. 종료일은 현재 기준일까지 선택할 수 있습니다.');return}state.priceStart=start;state.priceEnd=end;state.pricePeriod='custom';state.priceOffset=0;render();return}
 if(action==='save-count'){saveCount();return}
 if(action==='confirm-count'){commitCount(true);return}
 if(action==='export-lots'){const p=pById(state.selected);downloadCsv('채소팜_품목별매입_'+state.date+'.csv',[['기준일 매입 전표만 / 이월 재고 제외'],['기준일',state.date],['품목','전표일','전표','최종 기록수량','기록단위','단가(원/기록단위)','금액(원)'],...purchaseRowsFor(p).map(row=>[p.name,row.day,row.slip_number,row.quantity,row.unit,row.amount/row.quantity,row.amount])]);return}
@@ -822,7 +701,7 @@ document.addEventListener('compositionend',event=>{if(event.target.id==='stock-s
 document.addEventListener('input',event=>{const el=event.target;if(el.id==='stock-search'){state.query=el.value;if(event.isComposing||state.searchComposing)return;applySearch(el.value);return}if(el.dataset.cell){const p=pById(el.dataset.cell);setDraftCell(p,el.dataset.field,el.value);updateStockRow(p,el)}});
 document.addEventListener('change',event=>{const el=event.target;if(el.id==='reset-all')document.querySelectorAll('[data-reset-field]').forEach(x=>x.checked=el.checked);
 if(el.dataset.resetField){const all=document.getElementById('reset-all'),n=document.querySelectorAll('[data-reset-field]:checked').length;all.checked=n===5;all.indeterminate=n>0&&n<5}
-if(el.id==='detail-picker'){state.selected=Number(el.value);state.priceOffset=0;render()}if(el.id==='price-page-size'){state.priceSize=Number(el.value);state.priceOffset=0;render()}if(el.id==='rollover-history-date')showRolloverHistory(el.value)});
+if(el.id==='rollover-history-date')showRolloverHistory(el.value)});
 document.addEventListener('keydown',event=>{if(event.target.id==='stock-search'){handleSearchKey(event);return}if(event.isComposing||event.keyCode===229)return;if(event.key==='Enter'&&event.target.dataset.cell){event.preventDefault();const inputs=[...document.querySelectorAll('[data-cell]')].filter(input=>input.offsetParent!==null),index=inputs.indexOf(event.target);if(inputs[index+1]){inputs[index+1].focus();inputs[index+1].select()}else saveCount()}});
 window.addEventListener('hashchange',()=>{const hash=location.hash.slice(1),view=resolveView(hash);if(view!==state.view||hash!==view)go(view)});
 const lastItem=Number(sessionStorage.getItem('farm_selected'));

@@ -9,60 +9,9 @@ window.InventoryCountEditor = (() => {
   const trash = svg('<path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/>');
   const plain = value => value.toLocaleString('en-US', {useGrouping:false, maximumFractionDigits:8});
 
-  // The tooltip lives outside the scrollable table and never captures clicks.
-  function tooltip({data, rowPreview, fieldAdjustmentLabel, fmt}) {
-    const tip = document.createElement('div');
-    tip.id = 'stock-tooltip';
-    tip.setAttribute('role', 'tooltip');
-    tip.hidden = true;
-    document.body.append(tip);
-    const products = new Map(data.items.map(p => [String(p.id), p]));
-    let active;
-    function hide() {
-      if (active) active.removeAttribute('aria-describedby');
-      active = null;
-      tip.hidden = true;
-    }
-    function show(event) {
-      if (event.pointerType === 'touch' || event.buttons) return hide();
-      const cell = event.target.closest('#stock-body .stock-product, #stock-body [data-rem]');
-      if (!cell) return hide();
-      if (cell !== active) {
-        hide();
-        const p = products.get(cell.closest('[data-stock-row]').dataset.stockRow);
-        if (!p) return;
-        const preview = rowPreview(p);
-        const unit = /^\d/.test(p.unit) ? ' × ' + p.unit : p.unit;
-        if (cell.hasAttribute('data-rem')) {
-          const note = fieldAdjustmentLabel(p, preview);
-          tip.textContent = p.name + (note ? ' · ' + note + unit : '');
-        } else {
-          tip.textContent = '남은수량 ' + fmt(preview.remaining, 8) + unit;
-        }
-        active = cell;
-        cell.setAttribute('aria-describedby', tip.id);
-        tip.hidden = false;
-      }
-      const w = tip.offsetWidth, h = tip.offsetHeight;
-      const x = event.clientX, y = event.clientY;
-      tip.style.left = Math.max(5, x + w + 20 < innerWidth ? x + 14 : x - w - 14) + 'px';
-      tip.style.top = Math.max(5, y + h + 22 < innerHeight ? y + 16 : y - h - 10) + 'px';
-    }
-    document.addEventListener('pointerover', show);
-    document.addEventListener('pointermove', show);
-    document.addEventListener('pointerout', event => {
-      if (active && !active.contains(event.relatedTarget)) hide();
-    });
-    for (const event of ['pointerdown', 'keydown', 'input', 'scroll', 'pointercancel']) {
-      document.addEventListener(event, hide, true);
-    }
-    window.addEventListener('blur', hide);
-    window.addEventListener('resize', hide);
-  }
-
   function mount(context) {
     const {data, rowPreview, fmt, safe, toast, ic, validate, saveEditor} = context;
-    tooltip(context);
+
     const dialog = document.createElement('dialog');
     dialog.id = 'count-editor';
     dialog.setAttribute('aria-labelledby', 'count-title');
