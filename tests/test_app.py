@@ -262,7 +262,7 @@ def test_bulk_pending_and_chronological_order():
         soup=BeautifulSoup(r.text,'html.parser');pending_rows=[tr.get_text(strip=True) for tr in soup.select('table tr')]
         assert not any('BULK-10' in t for t in pending_rows)
         assert any('BULK-12' in t and '단위 불일치' in t for t in pending_rows)
-        assert any('BULK-DRAFT' in t for t in pending_rows)
+        assert not any('BULK-DRAFT' in t for t in pending_rows)
         r=client.post('/pending/process',data={'csrf':TOKEN,'confirm':'yes'});assert '매입 반영 0건' in r.text
         with engine.connect() as c:
             assert c.execute(select(func.count()).select_from(records).where(records.c.material_id==i)).scalar()==4
@@ -755,7 +755,7 @@ def test_v195_pending_labels_order_and_visibility():
         response=client.get('/pending')
         assert response.status_code==200
         soup=BeautifulSoup(response.text,'html.parser')
-        expected=[('pending-lines','미등록 품목'),('reactivated-lines','사용 전환 품목'),('orphan-rules','연결 오류'),('inactive-rules','미사용 원물')]
+        expected=[('pending-lines','미등록 품목'),('unit-review','단위 확인'),('reactivated-lines','사용 전환 품목'),('orphan-rules','연결 오류'),('inactive-rules','미사용 원물')]
         assert [(a['href'][1:],a.get_text(strip=True)) for a in soup.select('#connection-summary a')]==expected
         assert [(s['id'],s.h2.get_text(strip=True)) for s in soup.select('main > section[id]')]==expected
         assert soup.select_one('[data-count=orphan-rules]').get_text(strip=True)=='0건'
@@ -1156,7 +1156,8 @@ def test_pending_once_factor_and_duplicate():
             mid=add_material(c,'검증206적양파','kg')
             save_rule(c,original,mid,'EA',15,True)
             sid,_=stage(c,make_html('ONCE-206','2051-10-02',[dict(row_type='goods',name=original,quantity=3,unit='BOX',sum_amount=66000)]))
-            process(c,sid)
+            # Simulate a previously held pre-upgrade mismatch, still eligible for a one-off factor.
+            c.execute(update(lines).where(lines.c.slip_id==sid).values(status='단위 불일치',material_id=mid))
             line=c.execute(select(lines).where(lines.c.slip_id==sid)).mappings().one()
             assert line['status']=='단위 불일치' and line['applied_multiplier'] is None
         for url in ['/pending',f'/slips/{sid}']:
@@ -1171,3 +1172,50 @@ def test_pending_once_factor_and_duplicate():
         with engine.connect() as c:
             assert c.execute(select(records.c.quantity,records.c.amount).where(records.c.line_id==line['id'])).one()==(45,66000)
             assert c.execute(select(rules.c.unit,rules.c.multiplier).where(rules.c.material_id==mid)).one()==('EA',15)
+
+def test_posted_unit_review_lifecycle():
+    from bs4 import BeautifulSoup
+    with TestClient(app) as client:
+        client.auth=('admin','test-password-1234')
+        with engine.begin() as c:
+            mid=add_material(c,'검토용레몬','개')
+            save_rule(c,'검토용레몬',mid,'BOX',140,True)
+        def upload(n):
+            data=make_html(n,'2051-11-01',[dict(row_type='goods',name='검토용레몬',quantity=2,unit='EA',sum_amount=140000)])
+            return client.post('/upload',data={'csrf':TOKEN},files={'html':('a.html',data)}).url.path
+        def post(path,mode='pending'):
+            return client.post(path+'/process',data=dict(csrf=TOKEN,confirm='yes',mode=mode))
+        def listing():
+            return BeautifulSoup(client.get('/pending').text,'html.parser').select_one('#unit-review')
+        def stamps():
+            return [tr.select_one('[name=stamp]')['value'] for tr in listing().select('tbody tr') if '검토용레몬' in tr.text]
+        def check(items,action,**kw):
+            return client.post('/pending/unit-review',data=dict(stamp=items,action=action,csrf=TOKEN,**kw),follow_redirects=False)
+        a=upload('REVIEW-A')
+        assert 'REVIEW-A' not in client.get('/pending').text
+        assert '등록 대기' in client.get('/slips').text
+        post(a);post(a)
+        assert '280 개' in listing().get_text()
+        ids=stamps();assert len(ids)==1
+        assert check(ids,'correct',quantity='240').status_code==303
+        assert check(ids,'correct',quantity='1').status_code!=303
+        with engine.connect() as c:
+            assert c.execute(select(records.c.quantity,records.c.amount).where(records.c.material_id==mid)).one()==(240,140000)
+            assert c.execute(select(rules.c.multiplier).where(rules.c.material_id==mid)).scalar_one()==140
+        b=upload('REVIEW-B');post(b)
+        old=stamps();post(b,'cancel');assert not stamps()
+        post(upload('REVIEW-B'));assert check(old,'accept').status_code!=303
+        post(upload('REVIEW-C'))
+        ids=stamps();assert len(ids)==2
+        assert check(ids,'all').status_code!=303
+        assert check(ids,'all',all_ack='yes').status_code==303
+        assert not stamps()
+        post(upload('REVIEW-D'))
+        from unittest.mock import patch
+        with patch('app.main.closed_dates',return_value={'2051-11-01'}):
+            assert listing().select_one('[name=closed_ack]')
+            assert check(stamps(),'correct',quantity='26').status_code!=303
+            assert check(stamps(),'correct',quantity='26',closed_ack='yes').status_code==303
+        post(upload('REVIEW-E'))
+        assert check(stamps(),'accept').status_code==303
+        assert not stamps()

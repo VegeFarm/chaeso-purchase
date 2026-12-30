@@ -196,3 +196,17 @@ section,.setup>div{padding:15px}
 .correction{min-width:0}
 .cards{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
+
+/* Posted mismatches are checked separately from unposted purchases. */
+@media(min-width:1151px){#connection-summary{grid-template-columns:repeat(5,minmax(0,1fr))}}
+#connection-summary section:nth-child(2){background:#fff1d6}
+#connection-summary section:nth-child(3){background:#edf0ff}
+#connection-summary section:nth-child(4){background:#fff5d9}
+#connection-summary section:nth-child(5){background:#ecf1f3}
+#unit-review{scroll-margin-top:16px}
+#unit-review .vhead,#unit-review .vhead form,#unit-review td .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+#unit-review .vhead{justify-content:space-between}
+#unit-review .vhead h2{margin:0}
+#unit-review summary{cursor:pointer;color:#176449;font-weight:600}
+#unit-review details[open] form{display:grid;gap:8px;margin-top:8px}
+#unit-review .warntext{color:#974407}

@@ -83,12 +83,23 @@ def run():
             obj={'slip':{'trade_slip_de_no':'CF-TEST','date':stock()['date']},'goods':[dict(row_type='goods',name=n,unit=u,quantity=q,sum_amount=a,unit_price=a/q) for n,u,q,a in items],'amount':{'total':sum(a for n,u,q,a in items)}}
             with engine.begin() as c:
                 sid,_=stage(c,('<input name="statement" value="'+html.escape(json.dumps(obj))+'">').encode())
-                process(c,sid)
-                lid=c.execute(select(lines.c.id).where(lines.c.status=='단위 불일치')).scalar_one()
+            assert 'CF-TEST' not in client.get('/pending',auth=auth).text
+            post(f'/slips/{sid}/process',confirm='yes')
+            with engine.begin() as c:
+                lid=c.execute(select(lines.c.id).where(lines.c.review_key.is_not(None))).scalar_one()
                 rid=c.execute(select(records.c.id).where(records.c.material_id==m['고수'])).scalar_one()
                 correct_record_quantity(c,rid,'5')
                 process(c,sid)
-            post(f'/slips/{sid}/line/{lid}',material_id=m['케일'],multiplier=1,scope='once',confirm='yes')
+            assert not inv.request('/api/state').json()['blockers']
+            assert next(x for x in stock()['rows'] if x['name']=='케일')['incoming']==3.25
+            review=BeautifulSoup(client.get('/pending',auth=auth).text,'html.parser').select_one('#unit-review')
+            stamp=review.select_one('input[name=stamp]')['value']
+            post('/pending/unit-review',stamp=stamp,action='correct',quantity='2')
+            assert next(x for x in stock()['rows'] if x['name']=='케일')['incoming']==4.25
+            with engine.begin() as c:
+                posted=c.execute(select(records).where(records.c.line_id==lid)).mappings().one()
+                assert posted['amount']==10000
+                correct_record_quantity(c,posted['id'],'1')
             with engine.begin() as c:
                 assert c.execute(select(rules.c.unit).where(rules.c.original=='케일')).scalar_one()=='BOX'
                 assert c.execute(select(rules.c.multiplier).where(rules.c.original=='고수')).scalar_one()==10

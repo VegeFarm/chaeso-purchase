@@ -192,8 +192,13 @@ def page(req,view,**kw):
         with engine.connect() as c:
             count=c.execute(select(func.count()).select_from(lines.join(slips)).where(
                 slips.c.cancelled==False, visible_line(),
-                lines.c.status.not_in(['입력완료','미사용제외','음수제외']))).scalar()
-    kw['nav_count']=count
+                lines.c.status.not_in(['대기','입력완료','미사용제외','음수제외']))).scalar()
+    reviews=0
+    if view!='error':
+        with engine.connect() as c:
+            reviews=c.execute(select(func.count()).select_from(lines.join(slips)).where(*review_conditions())).scalar_one()
+    kw['review_count']=reviews
+    kw['nav_count']=(count or 0)+reviews
     return t.TemplateResponse(request=req,name='index.html',context={'view':view,**kw})
 def err(req,e):
     if isinstance(e,SQLAlchemyError):logging.error('DB 작업 실패: %s',type(e).__name__);msg='DB 작업 실패. 변경은 취소되었습니다. 중복 또는 연결 상태를 확인하세요.'
@@ -281,7 +286,7 @@ def home(req:Request,start:str|None=None,end:str|None=None,mid:int=0,offset:int=
             df=selected['display_factor'] if selected else None
             total=c.execute(select(func.sum(records.c.amount)).where(records.c.day==today,visible_record())).scalar() or 0
             month=c.execute(select(func.sum(records.c.amount)).where(records.c.day>=today.replace(day=1),records.c.day<=today,visible_record())).scalar() or 0
-            count=len(ms);pending=c.execute(select(func.count()).select_from(lines.join(slips)).where(slips.c.cancelled==False,visible_line(),lines.c.status.not_in(['입력완료','미사용제외','음수제외']))).scalar()
+            count=len(ms);pending=c.execute(select(func.count()).select_from(lines.join(slips)).where(slips.c.cancelled==False,visible_line(),lines.c.status.not_in(['대기','입력완료','미사용제외','음수제외']))).scalar()
             summaries=c.execute(select(records.c.material_id,materials.c.name,materials.c.unit,materials.c.display_unit,materials.c.display_factor,func.sum(records.c.quantity).label('q'),func.sum(records.c.amount).label('a'),*display_aggregates()).select_from(record_source()).where(*cond).group_by(records.c.material_id,materials.c.name,materials.c.unit,materials.c.display_unit,materials.c.display_factor)).mappings().all()
             summaries=sorted((dict(r,display_q=grouped_display_qty(r,r['display_factor'])) for r in summaries),key=lambda r:korean_key(r['name']))
             amount=sum((r['a'] for r in summaries),Decimal(0))
@@ -432,14 +437,15 @@ def slip_page(req:Request,offset:int=0):
     offset=max(0,offset)
     with engine.connect() as c:
         ss=c.execute(select(slips).order_by(slips.c.day.desc(),slips.c.id.desc()).offset(offset).limit(100)).mappings().all()
-        stats={r[0]:r[1] for r in c.execute(select(lines.c.slip_id,func.count()).where(lines.c.slip_id.in_([x['id'] for x in ss]),visible_line(),lines.c.status.not_in(['입력완료','미사용제외','음수제외'])).group_by(lines.c.slip_id))}
+        stats={r[0]:r[1] for r in c.execute(select(lines.c.slip_id,func.count()).where(lines.c.slip_id.in_([x['id'] for x in ss]),visible_line(),lines.c.status.not_in(['대기','입력완료','미사용제외','음수제외'])).group_by(lines.c.slip_id))}
+        drafts=set(c.execute(select(lines.c.slip_id).where(lines.c.slip_id.in_([x['id'] for x in ss]),lines.c.status=='대기')).scalars())
         # Match the expense ledger. Use a signed line sum only for missing transfer totals.
         ids=[x['id'] for x in ss if x['total'] is None]
         fallback=dict(c.execute(select(lines.c.slip_id,func.sum(lines.c.amount))
             .where(lines.c.slip_id.in_(ids)).group_by(lines.c.slip_id)
             .having(or_(func.min(lines.c.quantity)<0,func.min(lines.c.amount)<0))).all()) if ids else {}
         ss=[dict(x,shown_total=fallback.get(x['id'],x['total'])) for x in ss]
-    return page(req,'slips',ss=ss,stats=stats,offset=offset)
+    return page(req,'slips',drafts=drafts,ss=ss,stats=stats,offset=offset)
 @app.get('/slips/{i}',dependencies=[Depends(auth)])
 def slip_detail(req:Request,i:int,duplicate:int=0):
     with engine.connect() as c:
@@ -460,7 +466,7 @@ def slip_detail(req:Request,i:int,duplicate:int=0):
         total=sum((r['amount'] for r in ls),Decimal(0));applied=Decimal(0) if s['cancelled'] else sum((r['amount'] for r in ls if r['status']=='입력완료'),Decimal(0))
         total+=excluded_amount or Decimal(0)
         ms=get_materials(c) if preview else []
-    return page(req,'slip',ms=ms,s=s,ls=ls,preview=preview,duplicate=duplicate,total=total,applied=applied,shown_total=total if excluded_count and s['total'] is None else s['total'],check_total=True,excluded_count=excluded_count,excluded_amount=excluded_amount,bonus_count=bonus_count)
+    return page(req,'slip',slip_reviews=sum(bool(x['review_key']) for x in ls) if not s.cancelled else 0,ms=ms,s=s,ls=ls,preview=preview,duplicate=duplicate,total=total,applied=applied,shown_total=total if excluded_count and s['total'] is None else s['total'],check_total=True,excluded_count=excluded_count,excluded_amount=excluded_amount,bonus_count=bonus_count)
 @app.post('/slips/{i}/process',dependencies=[Depends(auth),Depends(csrf)])
 def slip_process(req:Request,i:int,mode:str=Form('pending'),confirm:str=Form('')):
     try:
@@ -489,10 +495,56 @@ def rule_connection_status(c):
     inactive=[dict(m,rule_count=len(by_material[m['id']]),first_rule_id=by_material[m['id']][0]['id']) for m in ms if m['id'] in by_material and not any(r['active'] for r in by_material[m['id']])]
     return missing,sorted(orphan,key=lambda r:(korean_key(r['original']),r['id'])),inactive
 
+def review_conditions():
+    return (slips.c.cancelled==False,slips.c.legacy==False,visible_line(),
+            lines.c.status=='입력완료',lines.c.review_key.is_not(None))
+
+def closed_dates(c):
+    if not inspect(c).has_table('cf_inventory_days'):return set()
+    return {str(d) for d in c.execute(text('SELECT day FROM cf_inventory_days')).scalars()}
+
+def review_rows(c,ids=None):
+    q=select(lines.c.id,lines.c.original,lines.c.quantity,lines.c.unit,lines.c.applied_multiplier,
+             lines.c.review_unit,lines.c.review_key,slips.c.id.label('sid'),slips.c.day,slips.c.number,
+             records.c.id.label('rid'),records.c.quantity.label('posted'),records.c.amount,
+             materials.c.unit.label('base'),materials.c.name).select_from(
+             lines.join(slips).join(records,records.c.line_id==lines.c.id).join(materials,materials.c.id==records.c.material_id)
+             ).where(*review_conditions()).order_by(slips.c.day.desc(),lines.c.id.desc())
+    q=q.where(lines.c.id.in_(ids)) if ids is not None else q.limit(200)
+    rows=[]
+    for r in c.execute(q).mappings():
+        signature=hashlib.sha256(f'{r.review_key}|{r.rid}|{r.posted}|{r.base}'.encode()).hexdigest()
+        rows.append(dict(r,stamp=f'{r.id}-{signature}'))
+    return rows
+
+@app.post('/pending/unit-review',dependencies=[Depends(auth),Depends(csrf)])
+def unit_review(req:Request,stamp:list[str]=Form(default=[]),action:str=Form(''),quantity:str=Form(''),closed_ack:str=Form(''),all_ack:str=Form('')):
+    try:
+        if action not in ('accept','correct','all') or not 1<=len(stamp)<=200 or (action!='all' and len(stamp)!=1):
+            raise ValueError('확인할 품목을 다시 선택하세요.')
+        if action=='all' and all_ack!='yes':raise ValueError('전체 확인 체크가 필요합니다.')
+        ids=[int(x.split('-',1)[0]) for x in stamp]
+        with engine.begin() as c:
+            serialize(c)
+            if action=='correct' and c.dialect.name=='postgresql':
+                c.execute(text('SELECT pg_advisory_xact_lock(873644012)'))
+            rows=review_rows(c,ids)
+            if len(rows)!=len(ids) or set(stamp)!={r['stamp'] for r in rows}:
+                raise ValueError('이미 확인했거나 수량이 바뀌었습니다. 확인 필요 목록을 새로고침하세요.')
+            for r in rows:
+                if action=='correct':
+                    if str(r['day']) in closed_dates(c) and closed_ack!='yes':
+                        raise ValueError('마감된 날짜입니다. 마감 기록과 이월 재고를 별도로 대조한다는 확인이 필요합니다.')
+                    correct_record_quantity(c,r['rid'],number(quantity,True))
+                c.execute(update(lines).where(lines.c.id==r['id']).values(review_key=None))
+                log(c,'단위 확인 완료',dict(line_id=r['id'],record_id=r['rid'],action=action,previous=r['posted'],actual=quantity if action=='correct' else r['posted']))
+        return go('/pending#unit-review')
+    except Exception as e:return err(req,e)
+
 @app.get('/pending',dependencies=[Depends(auth)])
 def pending(req:Request,selected:int|None=None,applied:int|None=None,excluded:int=0,remaining:int=0,reactivated:int|None=None,react_offset:int=0):
     with engine.connect() as c:
-        cond=(slips.c.cancelled==False,visible_line(),lines.c.status.not_in(['입력완료','미사용제외','음수제외']))
+        cond=(slips.c.cancelled==False,visible_line(),lines.c.status.not_in(['대기','입력완료','미사용제외','음수제외']))
         rs=c.execute(select(lines,slips.c.number,slips.c.day,slips.c.legacy).join(slips).where(*cond).order_by(slips.c.day.desc(),lines.c.id.desc()).limit(500)).mappings().all()
         pending_count=c.execute(select(func.count()).select_from(lines.join(slips)).where(*cond)).scalar_one()
         missing,orphan,inactive=rule_connection_status(c)
@@ -547,7 +599,9 @@ def pending(req:Request,selected:int|None=None,applied:int|None=None,excluded:in
             out=reactivation_preview(c,r)
             if out:reactivated_rows.append(dict(r,preview=out))
         ms=get_materials(c) if rs else []
-    return page(req,'pending',ms=ms,selected=selected,rs=rs,applied=applied,excluded=excluded,remaining=remaining,pending_count=pending_count,missing=missing,orphan=orphan,inactive=inactive,reactivated_rows=reactivated_rows,react_count=react_count,react_offset=react_offset,reactivated=reactivated)
+        reviews=review_rows(c)
+        closed=closed_dates(c) if reviews else set()
+    return page(req,'pending',reviews=reviews,closed=closed,ms=ms,selected=selected,rs=rs,applied=applied,excluded=excluded,remaining=remaining,pending_count=pending_count,missing=missing,orphan=orphan,inactive=inactive,reactivated_rows=reactivated_rows,react_count=react_count,react_offset=react_offset,reactivated=reactivated)
 @app.post('/pending/selected',dependencies=[Depends(auth),Depends(csrf)])
 def pending_selected(req:Request,line_ids:list[int]=Form(default=[]),confirm:str=Form('')):
     try:
@@ -699,7 +753,7 @@ def overview(req:Request,start:str|None=None,end:str|None=None,mid:int=0,period:
             ).scalar()
             rows=collect(c,ms,lo,hi,mid)
             pending,unposted=c.execute(select(func.count(),func.sum(lines.c.amount)).select_from(lines.join(slips)).where(
-                slips.c.cancelled==False,visible_line(),lines.c.status.not_in(['입력완료','미사용제외','음수제외']))).one()
+                slips.c.cancelled==False,visible_line(),lines.c.status.not_in(['대기','입력완료','미사용제외','음수제외']))).one()
         item=rows[0] if single and rows else None
         daily=item['daily'] if item else []
         size=size if size in (10,20,50,100) else 10

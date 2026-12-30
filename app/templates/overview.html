@@ -25,7 +25,7 @@
 <div class="cards">
 <div class="card"><div class="label">총매입금액</div><div class="big">{{(total|money)[:-1]}}<small>원</small></div><small class="purchase-period">{{start}}{% if start!=end %} ~ {{end.strftime('%m-%d') if start.year==end.year else end}}{% endif %}</small></div>
 <div class="card"><div class="label">매입한 원물</div><div class="big">{{count|num}}<small>종</small></div></div>
-<a href="/pending" class="card {{'red' if pending}}"><div class="label">확인할 항목</div><div class="big">{{pending|num}}<small>건</small></div><small>전체 기간{% if pending %} · 미반영 {{unposted|money}}{% endif %}</small></a></div>
+<a href="/pending" class="card {{'red' if nav_count}}"><div class="label">확인할 항목</div><div class="big">{{nav_count|num}}<small>건</small></div><small>전체 기간{% if review_count %} · 단위 확인 {{review_count}}건{% endif %}{% if pending %} · 미반영 {{unposted|money}}{% endif %}</small></a></div>
 {% if not count %}<section>조회 기간에 매입 내역이 없습니다.</section>{% else %}
 <div class="ranks">
 {% for title,rows,k,note in [('매입금액',amount_top,'a','금액 · 전체 비중'),('매입량',qty_top,'v','표시 수량순 · 단위 혼합')] %}

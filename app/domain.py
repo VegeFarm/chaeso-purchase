@@ -1,3 +1,4 @@
+from uuid import uuid4
 import re, json, unicodedata
 from datetime import date,datetime,timedelta
 from decimal import Decimal,InvalidOperation,ROUND_HALF_UP
@@ -179,7 +180,7 @@ def stage(c,data):
         i=c.execute(insert(slips).values(expense_linked=True,**values).returning(slips.c.id)).scalar_one()
     c.execute(insert(lines),[dict(r,slip_id=i,status=excluded_status(r) or '대기') for r in rows]);log(c,'취소 전표 재등록 대기' if existing else '전표 등록 대기',{'number':n,'rows':len(rows)});return i,True
 
-def resolve(c,r,*,preview=False):
+def resolve(c,r,*,preview=False,post_mismatch=False):
     if excluded_status(r):return {'status':excluded_status(r)}
     rule=c.execute(select(rules).where(rules.c.name_key==key(r['original']))).mappings().first()
     if rule is None:return {'status':'미등록상품'}
@@ -187,8 +188,17 @@ def resolve(c,r,*,preview=False):
     i=rule['material_id']
     material=c.execute(select(materials).where(materials.c.id==i)).mappings().one()
     result=resolve_purchase(c,r,rule,material)
-    if preview and result['status']=='단위 불일치':
-        result.update(suggested_factor=rule['multiplier'],rule_unit=rule['unit'])
+    if result['status']=='단위 불일치' and rule['active'] and r['quantity']>0 and (preview or post_mismatch):
+        # Keep the original supplier unit and the configured rule untouched.
+        try:
+            q=number(r['quantity']*number(rule['multiplier'],True),True)
+        except (ValueError,InvalidOperation):
+            return {'status':'환산 확인 필요'}
+        result.update(converted_quantity=q,applied_multiplier=rule['multiplier'])
+        if preview:
+            result.update(suggested_factor=rule['multiplier'],rule_unit=rule['unit'],status='단위 불일치 · 등록 후 확인')
+        else:
+            result.update(status='입력완료',review_unit=rule['unit'],review_key=uuid4().hex)
     return result
 
 def resolve_rule(r,rule,n):
@@ -211,6 +221,8 @@ def reactivation_preview(c,r):
 
 def apply_line(c,s,r,out):
     values={'material_id':None,'converted_quantity':None,'applied_multiplier':None,'applied_name':None};values.update(out)
+    if out.get('review_key'):
+        log(c,'단위 불일치 임시 반영',dict(line_id=r['id'],source_unit=r['unit'],rule_unit=out['review_unit'],factor=out['applied_multiplier'],quantity=out['converted_quantity']))
     c.execute(update(lines).where(lines.c.id==r['id']).values(**values))
     if out['status']=='입력완료':c.execute(insert(records).values(day=s['day'],material_id=out['material_id'],original_name=r['original'],quantity=out['converted_quantity'],amount=r['amount'],line_id=r['id']))
 
@@ -235,7 +247,7 @@ def process(c,i,bulk=False):
             log(c,'사용 전환 품목 등록',{'number':s['number'],'line_id':r['id'],'quantity':out['converted_quantity'],'amount':r['amount']})
             continue
         if bulk and r['status']=='대기':continue
-        try:out=resolve(c,r)
+        try:out=resolve(c,r,post_mismatch=not bulk)
         except ValueError:
             if not bulk:raise
             out={'status':'환산 확인 필요'}

@@ -1,0 +1,20 @@
+<section id="unit-review">
+<div class="vhead"><h2>단위 확인</h2>
+{% if reviews %}<form method="post" action="/pending/unit-review"> <label><input type="checkbox" required name="all_ack" value="yes"> 표시된 수량을 모두 검토했습니다.</label> {{token()}}
+{% for r in reviews %}<input type="hidden" name="stamp" value="{{r.stamp}}">{% endfor %}
+<button name="action" value="all" class="alt">전체 확인 ({{reviews|length}}건)</button></form>{% endif %}</div>
+{% if reviews %}
+<p class="note">이미 매입에 반영된 품목입니다. 재고관리 대상은 입고에도 반영됩니다. 수량이 맞으면 확인을 누르세요. 수정 시 매입금액과 상품 환산규칙은 유지됩니다.</p>
+{% if review_count>reviews|length %}<p>최근 200건을 표시합니다. 확인을 완료하면 다음 항목이 나타납니다.</p>{% endif %}
+<div class="settings-table-scroll"><table><thead><tr><th>매입일 · 전표</th><th>상품명</th><th>설정단위</th><th>명세서 수량</th><th>환산배수</th><th>반영수량</th><th>관리</th></tr></thead><tbody>
+{% for r in reviews %}<tr><td>{{r.day}}<br><a href="/slips/{{r.sid}}">{{r.number}}</a></td><td>{{r.original}}{% if r.original!=r.name %}<br><small>{{r.name}}</small>{% endif %}</td>
+<td>{{r.review_unit or '제한 없음'}}</td><td class="warntext">{{r.quantity|quantity_label(r.unit)}}</td><td>× {{r.applied_multiplier|num}}</td>
+<td><b>{{r.posted|quantity_label(r.base)}}</b></td>
+<td><div class="row"><form method="post" action="/pending/unit-review">{{token()}}<input type="hidden" name="stamp" value="{{r.stamp}}"><button name="action" value="accept">확인</button></form>
+<details><summary>수정</summary><form method="post" action="/pending/unit-review">{{token()}}<input type="hidden" name="stamp" value="{{r.stamp}}">
+<label>최종 반영수량 ({{r.base or '기록단위'}}) <input style="width:110px" required type="number" min="0.00000001" step="0.00000001" name="quantity" value="{{r.posted}}"></label>
+{% if r.day|string in closed %}<label style="display:block;white-space:normal;max-width:280px" class="warntext"><input type="checkbox" required name="closed_ack" value="yes"> 마감된 매입일입니다. 매입기록만 정정하며, 과거 마감기록과 이월 재고는 자동으로 바뀌지 않습니다. 별도로 대조하겠습니다.</label>{% endif %}
+<button name="action" value="correct">수정 후 확인</button></form></details></div></td></tr>{% endfor %}
+</tbody></table></div>
+{% else %}<p class="muted">확인할 단위 불일치가 없습니다.</p>{% endif %}
+</section>
