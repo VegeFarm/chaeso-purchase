@@ -89,8 +89,8 @@ html:has(#edit.editor[open]){overflow:hidden;scrollbar-gutter:stable}
 {% else %}
 {% if focus %}<input type="hidden" name="replace" value="yes">{% endif %}
 <div><label>원본품명</label><input name="original" value="{{focus.original if focus else original}}" required {{'readonly' if focus}}></div>
-<div><label>연결 원물</label>{{picker(ms,'material_id',focus.material_id if focus else mid)}}</div>
 <div><label>원본단위</label><input name="source_unit" list="units" value="{{focus.unit if focus else source_unit}}" placeholder="제한 없음"></div>
+<div><label>표시될 상품명</label>{{picker(ms,'material_id',focus.material_id if focus else mid)}}</div>
 <div><label data-factor>환산수량</label><input name="multiplier" inputmode="decimal" value="{{focus.multiplier|num if focus else 1}}" required></div>
 {% if shared %}
 <input type="hidden" name="box_mode" value="">
@@ -138,10 +138,10 @@ html:has(#edit.editor[open]){overflow:hidden;scrollbar-gutter:stable}
 <button>{{'원물 저장' if mat else '저장'}}</button></form></div>
 <div class="preview"><h2>미리보기</h2><div data-result aria-live="polite"></div>{% if shared %}<div id="shared-preview" aria-live="polite" hidden></div><p class="muted">저장 후 새로 등록하는 매입과 주문에 적용됩니다. 기존 재고의 단위가 바뀌면 재고 상품관리에서 적용해 주세요.</p>{% endif %}</div></div></dialog>
 
-<section class="settings-list" data-table-search><input type="search" class="searchbox" data-row-search placeholder="{{'상품명 검색' if mat else '원본품명 또는 연결 원물 검색'}}"><p data-row-status hidden>검색 결과 없음</p>
-<div class="settings-table-scroll"><table class="{{'materials-table' if mat}}"><thead><tr>{% for h in (['표시될 상품명','기록단위','매입량 표시단위','표시단위당 수량','관리'] if mat else ['원본품명','연결 원물','원본단위','환산수량'] + (['재고 기준','추가 환산'] if shared else []) + ['상태','관리']) %}<th>{{h}}</th>{% endfor %}</tr></thead><tbody>
+<section class="settings-list" data-table-search><input type="search" class="searchbox" data-row-search placeholder="{{'상품명 검색' if mat else '원본품명 또는 표시될 상품명 검색'}}"><p data-row-status hidden>검색 결과 없음</p>
+<div class="settings-table-scroll"><table class="{{'materials-table' if mat}}"><thead><tr>{% for h in (['표시될 상품명','기록단위','매입량 표시단위','표시단위당 수량','관리'] if mat else ['원본품명','원본단위','표시될 상품명','환산수량'] + (['재고 기준','추가 환산'] if shared else []) + ['상태','관리']) %}<th>{{h}}</th>{% endfor %}</tr></thead><tbody>
 {% if mat %}{% for m in ms %}<tr id="material-{{m.id}}" data-search-row="{{m.name}}"><td><b>{{m.name}}</b></td><td>{{m.unit or '—'}}</td><td>{{m.display_unit or m.unit or '—'}}</td><td>{% if m.display_unit %}1 {{m.display_unit}} = {{m.display_factor|quantity_label(m.unit)}}{% else %}동일 단위{% endif %}</td><td><a data-edit href="?edit={{m.id}}">수정</a></td></tr>{% endfor %}
-{% else %}{% for r in rs %}<tr id="rule-{{r.id}}" data-search-row="{{r.original}} {{r.material_name or ''}}"><td><b>{{r.original}}</b></td><td>{{r.material_name or '연결 원물 없음'}}</td><td>{{r.unit or '제한 없음'}}</td><td>{{r.multiplier|num}}{% if r.base and normalize_unit(r.base)!=normalize_unit(r.unit) %}({{r.base}}){% endif %}</td>
+{% else %}{% for r in rs %}<tr id="rule-{{r.id}}" data-search-row="{{r.original}} {{r.material_name or ''}}"><td><b>{{r.original}}</b></td><td>{{r.unit or '제한 없음'}}</td><td>{{r.material_name or '연결 원물 없음'}}</td><td>{{r.multiplier|num}}{% if r.base and normalize_unit(r.base)!=normalize_unit(r.unit) %}({{r.base}}){% endif %}</td>
 {% if shared %}
 {% set cfg=shared_config.get(r.material_id|string) %}
 {% set links=cfg.links|default([]) if cfg else [] %}
