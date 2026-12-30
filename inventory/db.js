@@ -44,6 +44,7 @@ const init=()=>transaction(async q=>{
   'events(key_id TEXT PRIMARY KEY,day TEXT NOT NULL,kind TEXT NOT NULL,digest TEXT NOT NULL,body TEXT NOT NULL)',
   'outbox(id TEXT PRIMARY KEY,body TEXT NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,problem TEXT NOT NULL DEFAULT \'\')'
  ])await q('CREATE TABLE IF NOT EXISTS cf_inventory_'+def);
+ await require('./receipt-sync')(q,local);
  await q('SELECT r.id,m.display_factor,l.status,s.cancelled FROM purchase_records r JOIN purchase_materials m ON r.material_id=m.id LEFT JOIN purchase_lines l ON l.id=r.line_id LEFT JOIN purchase_slips s ON s.id=l.slip_id LIMIT 0');
 });
 module.exports={transaction,init,local,db}

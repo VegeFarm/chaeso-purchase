@@ -168,6 +168,21 @@ async function load(q){
   items.push({id:x.id,name:x.name,excel:x.name,unit:x.unit,boxFactor:x.box,linked:true,waves:[0,0,0]});
   receiptLinks[x.id]={raw_material_id:x.id,stock_unit:x.unit,record_unit:x.record,factor:x.factor,divisor:x.divisor,display_unit:m?.display_unit,display_factor:m?.display_factor??1};
  }
+ // Read after purchase rows under the same write lock used for inventory edits.
+ const receiptRev=String((await q('SELECT rev FROM cf_inventory_receipt_rev WHERE day=$1',[head.date]))[0]?.rev??0);
+ for(const event of head.adjustments){
+  if(event.kind==='incoming'&&!event.undone&&String(event.receiptRev??0)!==receiptRev){
+   event.undone=true;
+   event.replacedByReceipt=true;
+  }
+ }
+ for(const batch of head.journal){
+  const events=head.adjustments.filter(e=>e.batchId===batch.id);
+  if(events.some(e=>e.replacedByReceipt)){
+   batch.receiptReplaced=true;
+   batch.receiptOnly=events.every(e=>e.undone)&&!batch.lines.some(line=>line.w>=0);
+  }
+ }
  const current=purchaseRecords.filter(r=>r.day===head.date);
  const outside=[...new Set(current.filter(r=>!ids.includes(r.raw_material_id)).map(r=>materials.find(m=>m.id===r.raw_material_id)?.name))];
  for(const r of current)if(ids.includes(r.raw_material_id)&&(!r.line_id||r.legacy||!r.quantity))blockers.push('입고 확인 필요 · 매입기록 #'+r.record_id);
@@ -175,8 +190,8 @@ async function load(q){
  const sheet=await q('SELECT id,attempts,problem FROM cf_inventory_outbox ORDER BY id');
  // A count edit changes only the head. Hash the original purchase snapshot
  // with its new revision so concurrent external changes still cause conflicts.
- const currentVersion=()=>hash([head.revision,materials,purchaseRecords,pending,sharedRequired,[...shared]]);
- const data={...head,countLayout:head.countLayout??[...DEFAULT_COUNT_LAYOUT],countDefaults:DEFAULT_COUNT_LAYOUT,
+ const currentVersion=()=>hash([head.revision,receiptRev,materials,purchaseRecords,pending,sharedRequired,[...shared]]);
+ const data={...head,receiptRev,countLayout:head.countLayout??[...DEFAULT_COUNT_LAYOUT],countDefaults:DEFAULT_COUNT_LAYOUT,
   version:currentVersion(),materials,sharedRequired,unitChanges,purchaseRecords,receiptLinks,items,dates,blockers,mappingNotices,outside,sheet,seed,now:today()};
  data.past=Object.fromEntries(dates.map(x=>[x.fromDate,dayHash(purchaseRecords.filter(r=>Object.hasOwn(x.totals,r.raw_material_id)),x.fromDate)]));
  data.drift=dates.filter(x=>data.past[x.fromDate]!==head.accepted?.[x.fromDate]).map(x=>x.fromDate);
@@ -188,6 +203,7 @@ async function load(q){
     outside.length?'관리 외 품목 확인 후 수동 마감 필요':'마감 조건 확인 중 · 새로고침 후에도 남아 있으면 수동 마감에서 확인하세요.';
  }
  const calc=create(data,true);
+ calc.receiptRev=receiptRev;
  if(head.active)for(const p of items)if(calc.netPosition(p).sourceIssue)blockers.push(p.name+' 전표 변경 영향 · 기존 조정 취소 필요');
  return {data,head,calc,currentVersion}
 }
@@ -476,7 +492,7 @@ function edit(head,d,c,a){
 function saveChanges(head,c,changes){
  const b=c.recordManual(changes);
  for(const row of changes){
-  for(const event of row.events)head.adjustments.unshift({...event,batchId:b.id,eventId:b.id+'-'+event.id+'-'+event.kind,savedAt:new Date().toISOString(),largeConfirmed:row.large});
+  for(const event of row.events)head.adjustments.unshift({...event,...(event.kind==="incoming"?{receiptRev:c.receiptRev}:{}),batchId:b.id,eventId:b.id+'-'+event.id+'-'+event.kind,savedAt:new Date().toISOString(),largeConfirmed:row.large});
   if(row.preview.waveChanged)head.orders[row.id]=row.preview.waves;
  }
  return b
@@ -505,7 +521,7 @@ async function handle(kind,a={},role='admin'){
    const row=(await q('SELECT body FROM cf_inventory_days WHERE day=$1',[a.date]))[0];
    requireThat(row,'마감 기록 없음');return JSON.parse(row.body)
   }
-  if(!local&&!['state','stock','masterState'].includes(kind))requireThat((await q('SELECT id FROM purchase_write_lock WHERE id=1 FOR SHARE')).length===1,'매입 DB 초기화 확인');
+  if(!local)requireThat((await q('SELECT id FROM purchase_write_lock WHERE id=1 FOR SHARE')).length===1,'매입 DB 초기화 확인');
   const {head,data:d,calc:c,currentVersion}=await load(q);
   if(scheduled){
    if(d.mappingNotices.length)requireThat(false,'원물 환산 변경 확인');

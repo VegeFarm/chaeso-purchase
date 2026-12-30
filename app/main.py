@@ -9,6 +9,8 @@ from fastapi.responses import HTMLResponse,RedirectResponse,StreamingResponse,JS
 from starlette.concurrency import run_in_threadpool
 from uuid import uuid4
 from . import inventory_bridge as inv
+from . import inventory_live
+import asyncio
 from . import shared_units as common
 from fastapi.templating import Jinja2Templates
 from fastapi.staticfiles import StaticFiles
@@ -33,8 +35,15 @@ def csrf(csrf:str=Form(...)):
 async def lifespan(app):
     init()
     inv.start()
+    task = None
+    if inv.ENABLED and not os.getenv('DATABASE_URL','').startswith('sqlite:'):
+        task = asyncio.create_task(inventory_live.listen())
     try:yield
-    finally:inv.stop()
+    finally:
+        if task:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        inv.stop()
 app=FastAPI(title='채소팜 매입·재고관리' if inv.ENABLED else '채소팜 매입관리',lifespan=lifespan,docs_url=None,redoc_url=None,openapi_url=None)
 app.mount('/static', StaticFiles(directory=os.path.join(os.path.dirname(__file__),'static')), name='static')
 t=Jinja2Templates(directory=os.path.join(os.path.dirname(__file__),'templates'))
@@ -173,6 +182,12 @@ async def inventory_forward(req:Request,operation:str,stock=False):
     except inv.InventoryUnavailable as exc:
         return JSONResponse({'error':str(exc)},503)
     return Response(r.content,status_code=r.status_code,headers={'Content-Type':r.headers.get('Content-Type','application/json')})
+
+@app.get('/inventory/api/live',dependencies=[Depends(auth)])
+async def stock_events():
+    if not inv.ENABLED:raise HTTPException(404)
+    return StreamingResponse(inventory_live.stream(),media_type='text/event-stream',
+                             headers={'X-Accel-Buffering':'no'})
 
 @app.api_route('/inventory/api/{operation}',methods=['GET','POST'],dependencies=[Depends(auth)])
 async def inventory_api(req:Request,operation:str):

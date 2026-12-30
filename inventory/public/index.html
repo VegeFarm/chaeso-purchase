@@ -239,6 +239,15 @@ button:disabled{opacity:.45;cursor:not-allowed}
 @media(max-width:740px){
  .overview-workspace .search-combobox{flex-basis:calc(50% - 1px)}
 }
+
+.live-status{display:inline-flex;align-items:center;gap:6px;padding:7px 10px;color:#925509;background:#fff5dc;border:1px solid transparent;border-radius:8px;font:inherit;font-size:13px;font-weight:600;white-space:nowrap}
+.live-status::before{content:'';width:8px;height:8px;border-radius:50%;background:currentColor}
+.live-status:disabled{opacity:1;cursor:default}
+.live-status:enabled{cursor:pointer;border-color:currentColor}
+.live-status[data-status="online"]{background:#e9f7ed;color:#11653d}
+.live-status[data-status="offline"]{background:#fff0ed;color:#ae2920}
+@keyframes live-tint{0%,85%{background-color:#bdeecb}100%{background-color:transparent}}
+.stock-sheet td.live-changed,.stock-sheet td.live-changed input{animation:live-tint 3s ease-out}
 </style>
 </head>
 <body>

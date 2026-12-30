@@ -8,7 +8,7 @@ const won=n=>Math.round(n).toLocaleString('ko-KR');
 const safe=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
 function createInventory(data, server=false){
-const {items,purchaseRecords,receiptLinks,journal,materials,dates}=data;
+let {items,purchaseRecords,receiptLinks,journal,materials,dates}=data;
 const INITIAL_DATE=data.date;
 const state={view:'overview',query:'',searchOpen:false,searchShowAll:true,searchIndex:-1,searchComposing:false,suppressSearchFocus:false,sideDays:7,folds:{},selected:0,draft:{},pendingCounts:null,orders:{},adjustments:[],linked:{},date:INITIAL_DATE,dayOpenings:{},rolloverHistory:[],closedDates:new Set(),pendingRollover:null,adjustmentSeq:0,receiptUpdates:[],stockFilter:'all'};
 const names={overview:'오늘 현황',mapping:'품목·단위 연결'};
@@ -35,7 +35,7 @@ const rm=p=>'RM'+String(p.id).padStart(6,'0');
 const qty=(n,p)=>`${fmt(n)} <span class="cell-note">${p.unit}</span>`;
 
 Object.assign(state,{date:data.date,orders:data.orders,adjustments:data.adjustments,dayOpenings:{[data.date]:data.openings},rolloverHistory:dates,selected:items[0]?.id||0});
-const currentRecords=purchaseRecords.filter(r=>r.day===data.date);
+let currentRecords=purchaseRecords.filter(r=>r.day===data.date);
 const priceIndex=new Map();
 for(const row of purchaseRecords){
  if(!priceIndex.has(row.raw_material_id))priceIndex.set(row.raw_material_id,[]);
@@ -86,7 +86,7 @@ function editEvents(p,preview,prefix='draft'){const sourceLotIds=lots(p).map(lot
 function prepareEdits(){const changes=[],errors=[];for(const p of items){const preview=rowPreview(p);if(preview.errors.length){errors.push({id:p.id,...preview.errors[0],message:p.name+' · '+preview.errors[0].message});continue}if(!preview.changed)continue;const events=editEvents(p,preview),position=positionFrom(p,lots(p),[...adjustmentEvents(p),...events],preview.physicalHand);if(position.sourceIssue){const issue=position.poolIssues.find(row=>row.kind==='opening'||row.kind==='incoming');errors.push({id:p.id,field:issue?.kind||'remaining',message:issue?p.name+' · '+(issue.kind==='opening'?'기초재고':'입고')+'에서 조정 가능한 수량을 넘었습니다. 현재 잔량을 고치려면 남은수량 칸을 사용하세요.':p.name+' · 입고·실사 기록의 수량을 확인해 주세요.'});continue}const threshold=manualThreshold(p,preview);changes.push({id:p.id,preview,events,...threshold,before:difference(preview.before.physicalHand,preview.before.ordered),actual:preview.remaining,boxFactor:p.boxFactor})}return {changes,errors}}
 function countSnapshot(rows){return JSON.stringify({date:state.date,rows:rows.map(row=>({id:row.id,before:row.preview.before,opening:row.preview.opening,incoming:row.preview.incoming,waves:row.preview.waves,countDelta:row.preview.countDelta,hand:row.preview.hand,physicalHand:row.preview.physicalHand,events:row.events}))})}
 function showEditError(error){toast(error.message);const input=document.querySelector(`[data-cell="${error.id}"][data-field="${error.field}"]`);if(input){input.setAttribute('aria-invalid','true');input.focus()}}
-function saveCount(){const result=prepareEdits();if(result.errors.length){showEditError(result.errors[0]);return}if(!result.changes.length){state.draft={};state.pendingCounts=null;render();toast('변경된 수량이 없습니다.');return}state.pendingCounts=countSnapshot(result.changes);
+function saveCount(){if(!liveCheck())return;const result=prepareEdits();if(result.errors.length){showEditError(result.errors[0]);return}if(!result.changes.length){state.draft={};state.pendingCounts=null;render();toast('변경된 수량이 없습니다.');return}state.pendingCounts=countSnapshot(result.changes);
  modal('수정한 내용을 저장하시겠습니까?','',
    btn('아니요','close-modal')+btn('예','confirm-count','','primary'));
 }
@@ -201,11 +201,12 @@ function recordManual(changes){
 }
 function locked(b){
  if(b.undone)return '취소 완료';
+ if(b.receiptOnly)return '전표로 대체';
  if(b.date!==state.date)return '마감 완료';
  for(const c of journal.filter(c=>!c.undone&&c.id>b.id&&c.date===b.date)){
   if(b.w!==undefined&&c.w===b.w&&!c.add)return '후속 대체 등록';
   for(const x of b.lines)for(const y of c.lines){
-   if(x.id!==y.id)continue;
+   if(x.id!==y.id||c.receiptReplaced&&y.label==='입고')continue;
    if(x.w<0&&y.w<0||x.w>=0&&y.w<0)return '후속 실사 확인';
    if(x.w>=0&&x.w===y.w&&!c.add)return '후속 차수 변경';
   }
@@ -227,7 +228,7 @@ function logView(){
  return '<div class="v-entry"><div class="v-row"><strong>#'+b.id+'　'+b.title+'</strong>'+(reason?'<span class="tag">'+reason+'</span>':btn('되돌리기','undo-'+b.id,'','small'))+'</div><div class="cell-note">작업일 '+dateLabel(b.date)+' · '+b.time+(b.cancelTime?' · 취소 '+b.cancelTime:'')+'</div><details><summary>'+new Set(b.lines.map(x=>x.id)).size+'품목 · 변경 내역</summary>'+(b.ignored?.length?'<p>제외 · '+safe(b.ignored.join(', '))+'</p>':'')+b.lines.map(x=>{const p=pById(x.id);return '<div class="v-row"><span>'+p.name+' · '+(x.label||x.w+1+'차')+'</span><b>'+fmt(x.from,8)+' → '+fmt(x.to,8)+p.unit+'</b></div>'}).join('')+'</details></div>'
  }).join('')||'<div class="empty">저장한 수정이나 차수 등록이 없습니다.</div>'),btn('닫기','close-modal'))
 }
-function overview(){const pending=draftChangeCount(),dirty=hasDirtyDraft();return '<div class="stock-workspace overview-workspace">'+header('오늘 현황',`기준일 ${dateLabel(state.date)}`,btn('새로고침','refresh')+btn('되돌리기','journal','clock')+btn('수량 초기화','reset-columns'))+`<div class="stock-controls"><div class="summary-strip" aria-label="재고 알림"><button class="summary-item shortage-summary" data-action="open-shortage"><span>주문 부족</span><strong>${shortage().length}<small>품목</small></strong></button><button class="summary-item" data-action="open-aged"><span>3일 이상 재고</span><strong>${agedStockItems().length}<small>품목</small></strong></button></div>${exceptionBar()}<div class="toolbar"><div class="search-combobox" id="stock-search-control"><div class="searchbox">${ic('search')}<input id="stock-search" type="text" placeholder="품목 검색 · 전체 목록" value="${safe(state.query)}" autocomplete="off" spellcheck="false" role="combobox" aria-label="재고 품목 검색" aria-autocomplete="list" aria-expanded="false" aria-controls="stock-search-options"><button type="button" class="search-clear" id="stock-search-clear" data-action="search-clear" aria-label="검색 지우기" ${state.query?'':'hidden'}>${ic('x')}</button></div><div class="search-menu" id="stock-search-panel" hidden><button type="button" class="search-all" data-action="search-all">전체 품목 보기</button><div id="stock-search-options" role="listbox" aria-label="품목 선택"></div></div></div><div class="table-extra"><button id="short-txt" class="btn small" data-action="short-txt" ${state.stockFilter==='short'?'':'hidden'}>부족상품 보기</button></div><div class="stock-filters" role="group" aria-label="재고표 필터">${[['all','전체'],['short','부족'],['old','3일 이상']].map(([value,label])=>`<button type="button" class="stock-filter ${state.stockFilter===value?'active':''}" data-stock-filter="${value}" aria-pressed="${state.stockFilter===value}">${label}</button>`).join('')}</div></div></div><div class="stock-columns"><div class="stock-left"><section class="panel stock-panel"><div class="stock-sheet-scroll" role="region" aria-label="재고표 · 가로로 이동해 전체 열 보기" tabindex="0"><table class="stock-sheet"><colgroup><col class="sheet-col-product"><col class="sheet-col-base"><col class="sheet-col-incoming"><col class="sheet-col-hold"><col class="sheet-col-wave"><col class="sheet-col-wave"><col class="sheet-col-wave"><col class="sheet-col-orders"><col class="sheet-col-remaining"></colgroup><thead><tr><th scope="col">품목</th><th scope="col" class="right">재고</th><th scope="col" class="right">입고</th><th scope="col" class="right hold-column auto-total">보유수량</th><th scope="col" class="right">1차</th><th scope="col" class="right">2차</th><th scope="col" class="right">3차</th><th scope="col" class="right orders-column auto-total">주문수량</th><th scope="col" class="right">남은수량</th></tr></thead><tbody id="stock-body">${stockRowsHtml()}</tbody></table></div><div class="count-bar"><div class="stock-save-status"><strong id="draft-count">${pending?'변경 '+pending+'개':'변경 없음'}</strong><span>${data.autoEnabled?'한국 자정 자동 마감 · 수정한 수량은 자정 전에 저장하세요.':'수정 저장 후 예를 누르면 반영됩니다.'}</span><span id="aged-save-note" class="aged-save-note" ${dirty?'':'hidden'}>요약·3일 알림은 저장 후 반영</span></div><div class="actions">${btn('재고수정','open-count-editor','','small')}${btn('수정 저장','save-count','save','primary')}${btn('확정','rollover','','finish')}</div></div></section>${fold('계산·입력 도움말','<p>재고·입고·1·2·3차·남은수량은 셀에서 수정합니다. 보유수량은 재고 + 입고, 주문수량은 1·2·3차 합계입니다. 남은수량 수정은 보유수량을 바꾸지 않습니다.</p><p>재고·입고 수정은 원본과 별도 조정으로 기록합니다. 남은수량을 직접 입력하면 그 순간의 실사 차이를 보존하고, 이후 주문 변경은 그 차이에 추가로 반영합니다. 빈칸은 그 칸의 수정 취소, 0은 실제 수량 0입니다.</p><p>FIFO는 오래된 입고부터 차감합니다. 재고 증가분은 이월 평균원가와 가장 최근 이월분의 입고일을 적용합니다. 이월분이 없으면 전날 기준 최근 매입가를 적용합니다. 입고 증가분은 당일 전표 평균단가를 우선 적용합니다. 원본 입고일과 매입전표는 바꾸지 않으며, 가격이 없으면 원가는 미확인입니다.</p><p>3일 이상 알림은 주문 반영 후 남은 입고분만 계산하며, 입고·실사 증가분은 수정일을 기준으로 합니다. 마감·이월은 남은 LOT의 입고일·단가를 유지하고, 새날의 차수는 0으로 시작합니다. 품목명을 누르면 저장된 매입·판매 내역을 확인할 수 있습니다.</p>','stock-help')}</div><aside id="stock-side" class="panel" aria-label="품목별 매입과 판매">${sidePanel()}</aside></div></div>`}
+function overview(){const pending=draftChangeCount(),dirty=hasDirtyDraft();return '<div class="stock-workspace overview-workspace">'+header('오늘 현황',`기준일 ${dateLabel(state.date)}`,'<button class="live-status" id="live-status" data-action="live-review" type="button" disabled aria-live="polite">연결 중</button>'+btn('되돌리기','journal','clock')+btn('수량 초기화','reset-columns'))+`<div class="stock-controls"><div class="summary-strip" aria-label="재고 알림"><button class="summary-item shortage-summary" data-action="open-shortage"><span>주문 부족</span><strong>${shortage().length}<small>품목</small></strong></button><button class="summary-item" data-action="open-aged"><span>3일 이상 재고</span><strong>${agedStockItems().length}<small>품목</small></strong></button></div>${exceptionBar()}<div class="toolbar"><div class="search-combobox" id="stock-search-control"><div class="searchbox">${ic('search')}<input id="stock-search" type="text" placeholder="품목 검색 · 전체 목록" value="${safe(state.query)}" autocomplete="off" spellcheck="false" role="combobox" aria-label="재고 품목 검색" aria-autocomplete="list" aria-expanded="false" aria-controls="stock-search-options"><button type="button" class="search-clear" id="stock-search-clear" data-action="search-clear" aria-label="검색 지우기" ${state.query?'':'hidden'}>${ic('x')}</button></div><div class="search-menu" id="stock-search-panel" hidden><button type="button" class="search-all" data-action="search-all">전체 품목 보기</button><div id="stock-search-options" role="listbox" aria-label="품목 선택"></div></div></div><div class="table-extra"><button id="short-txt" class="btn small" data-action="short-txt" ${state.stockFilter==='short'?'':'hidden'}>부족상품 보기</button></div><div class="stock-filters" role="group" aria-label="재고표 필터">${[['all','전체'],['short','부족'],['old','3일 이상']].map(([value,label])=>`<button type="button" class="stock-filter ${state.stockFilter===value?'active':''}" data-stock-filter="${value}" aria-pressed="${state.stockFilter===value}">${label}</button>`).join('')}</div></div></div><div class="stock-columns"><div class="stock-left"><section class="panel stock-panel"><div class="stock-sheet-scroll" role="region" aria-label="재고표 · 가로로 이동해 전체 열 보기" tabindex="0"><table class="stock-sheet"><colgroup><col class="sheet-col-product"><col class="sheet-col-base"><col class="sheet-col-incoming"><col class="sheet-col-hold"><col class="sheet-col-wave"><col class="sheet-col-wave"><col class="sheet-col-wave"><col class="sheet-col-orders"><col class="sheet-col-remaining"></colgroup><thead><tr><th scope="col">품목</th><th scope="col" class="right">재고</th><th scope="col" class="right">입고</th><th scope="col" class="right hold-column auto-total">보유수량</th><th scope="col" class="right">1차</th><th scope="col" class="right">2차</th><th scope="col" class="right">3차</th><th scope="col" class="right orders-column auto-total">주문수량</th><th scope="col" class="right">남은수량</th></tr></thead><tbody id="stock-body">${stockRowsHtml()}</tbody></table></div><div class="count-bar"><div class="stock-save-status"><strong id="draft-count">${pending?'변경 '+pending+'개':'변경 없음'}</strong><span>${data.autoEnabled?'한국 자정 자동 마감 · 수정한 수량은 자정 전에 저장하세요.':'수정 저장 후 예를 누르면 반영됩니다.'}</span><span id="aged-save-note" class="aged-save-note" ${dirty?'':'hidden'}>요약·3일 알림은 저장 후 반영</span></div><div class="actions">${btn('재고수정','open-count-editor','','small')}${btn('수정 저장','save-count','save','primary')}${btn('확정','rollover','','finish')}</div></div></section>${fold('계산·입력 도움말','<p>재고·입고·1·2·3차·남은수량은 셀에서 수정합니다. 보유수량은 재고 + 입고, 주문수량은 1·2·3차 합계입니다. 남은수량 수정은 보유수량을 바꾸지 않습니다.</p><p>재고·입고 수정은 원본과 별도 조정으로 기록합니다. 남은수량을 직접 입력하면 그 순간의 실사 차이를 보존하고, 이후 주문 변경은 그 차이에 추가로 반영합니다. 빈칸은 그 칸의 수정 취소, 0은 실제 수량 0입니다.</p><p>FIFO는 오래된 입고부터 차감합니다. 재고 증가분은 이월 평균원가와 가장 최근 이월분의 입고일을 적용합니다. 이월분이 없으면 전날 기준 최근 매입가를 적용합니다. 입고 증가분은 당일 전표 평균단가를 우선 적용합니다. 원본 입고일과 매입전표는 바꾸지 않으며, 가격이 없으면 원가는 미확인입니다.</p><p>3일 이상 알림은 주문 반영 후 남은 입고분만 계산하며, 입고·실사 증가분은 수정일을 기준으로 합니다. 마감·이월은 남은 LOT의 입고일·단가를 유지하고, 새날의 차수는 0으로 시작합니다. 품목명을 누르면 저장된 매입·판매 내역을 확인할 수 있습니다.</p>','stock-help')}</div><aside id="stock-side" class="panel" aria-label="품목별 매입과 판매">${sidePanel()}</aside></div></div>`}
 function receiptPriceNote(row,linked){
   if(!linked||!Number.isFinite(row.receiptPrice)||!row.receiptUnit)return '';
   return '<div class="cell-note">매입단가 '+won(row.receiptPrice)+'원/'+safe(row.receiptUnit)+'</div>';
@@ -443,7 +444,7 @@ function confirmRollover(){if(state.pendingRollover&&!rolloverBlocked())write('c
 function rolloverRowDetails(row){const position=row.position,amount=row.value===null?'미확인':won(row.value)+'원',average=row.average===null?'—':won(row.average)+'원/'+row.unit;return `<div class="rollover-row-content"><p>재고금액 <b>${amount}</b> · 평균원가 <b>${average}</b>${!row.linked?' · 당시 품목 연결 미확인':''}${position.unknownQty>0?' · 원가 미확인 '+fmt(position.unknownQty,8)+safe(row.unit):''}${position.unknownDateQty>0?' · 입고일 미확인 '+fmt(position.unknownDateQty,8)+safe(row.unit):''}</p><table class="lot-originals"><thead><tr><th>입고일 / 입고 내역</th><th class="right">주문 전</th><th class="right">주문 반영</th><th class="right">마감 잔량</th><th class="right">적용 원가</th></tr></thead><tbody>${position.lots.map(lot=>`<tr><td><b>${lotDate(lot)?dateLabel(lotDate(lot)):'날짜 미확인'}</b><div class="cell-note">${safe(lot.slip)}${lot.carried?' · 이월':''}${lot.estimated?' · 최근 단가 적용':''}${lot.receiptCostDate?' · 전표 기준 '+dateLabel(lot.receiptCostDate):lot.priceSnapshot?' · 가격 기준 '+dateLabel(lot.priceSnapshot.priceDate):''}</div>${receiptPriceNote(lot,row.linked)}</td><td class="right">${fmt(lot.beforeQty??lot.qty,8)}</td><td class="right">${fmt(lot.usedQty||0,8)}</td><td class="right">${fmt(lot.qty,8)}</td><td class="right">${row.linked&&Number.isFinite(lot.price)?won(lot.price)+'원/'+safe(row.unit):'미확인'}</td></tr>`).join('')||'<tr><td colspan="5" class="empty">보관된 입고분이 없습니다.</td></tr>'}</tbody></table>${row.adjustments.length?`<h3>당일 수정</h3><table class="lot-originals"><thead><tr><th>저장 시각 (한국시간)</th><th>항목</th><th class="right">수정 전</th><th class="right">수정 후</th><th>확인</th></tr></thead><tbody>${row.adjustments.map(change=>`<tr><td>${change.savedAt?safe(seoulTime(change.savedAt)):'기록'}</td><td>${eventLabel(change)}</td><td class="right">${eventValue(change)}</td><td class="right">${eventValue(change,true)}</td><td>${change.largeConfirmed?'5박스 이상 확인':'바로 저장'}</td></tr>`).join('')}</tbody></table>`:'<p class="small muted">당일 재고 수정 없음</p>'}</div>`}
 function rolloverHistoryTable(snapshot){return `<div class="table-wrap"><table class="rollover-history-table"><thead><tr><th>품목</th><th class="right">재고</th><th class="right">입고</th><th class="right">보유수량</th><th class="right">1차</th><th class="right">2차</th><th class="right">3차</th><th class="right">주문수량</th><th class="right">남은수량</th></tr></thead><tbody>${snapshot.rows.map(row=>`<tr><td><button class="product-link history-toggle" data-history-row="${row.id}" aria-expanded="false" aria-controls="rollover-row-${row.id}">${safe(row.name)} <span aria-hidden="true">＋</span></button></td><td class="right">${fmt(row.opening,8)}</td><td class="right">${fmt(row.incoming,8)}</td><td class="right"><b>${fmt(row.onhand,8)}</b></td>${row.waves.map(n=>`<td class="right">${fmt(n,8)}</td>`).join('')}<td class="right">${fmt(row.ordered,8)}</td><td class="right ${row.remaining<0?'stock-out':''}"><b>${fmt(row.remaining,8)}</b>${row.adjustment?`<div class="cell-note">수량 조정 ${row.adjustment>0?'+':''}${fmt(row.adjustment,8)}</div>`:''}</td></tr><tr id="rollover-row-${row.id}" hidden><td colspan="9">${rolloverRowDetails(row)}</td></tr>`).join('')}</tbody></table></div>`}
 async function showRolloverHistory(day=null){const snapshot=await getDay(day||dates[0].fromDate);if(!snapshot){toast('아직 이월한 기록이 없습니다.');return}modal('이월 이력 · 읽기 전용',`<label class="history-date-field">마감한 기준일 <select class="select" id="rollover-history-date" aria-label="마감 기록 날짜 선택">${state.rolloverHistory.map(row=>`<option value="${row.fromDate}" ${row.fromDate===snapshot.fromDate?'selected':''}>${dateLabel(row.fromDate)} → ${dateLabel(row.toDate)}</option>`).join('')}</select></label><p class="small muted">${snapshot.automatic?'자동 마감':'수동 마감'} ${safe(seoulTime(snapshot.closedAt))} · 품목을 누르면 입고·수정 내역을 볼 수 있습니다.</p>${rolloverHistoryTable(snapshot)}`,btn('닫기','close-modal'),true)}
-function render(){if(embeddedInventory&&(!data.active||state.view==="mapping")){document.getElementById("app").innerHTML=alertsHtml()+'<section class="panel" style="padding:24px"><h2>재고 상품관리</h2><p>등록할 상품을 선택한 뒤 재고관리를 시작하세요.</p><a class="btn primary" href="/inventory/products" target="_top">재고 상품관리 열기</a></section>';hydrate();return}if(!data.active)state.view="mapping";document.querySelectorAll('details[data-fold]').forEach(e=>state.folds[e.dataset.fold]=e.open);const focus=document.activeElement?.id,ss=document.activeElement?.selectionStart,se=document.activeElement?.selectionEnd;const views={overview,mapping};state.view=resolveView(state.view);document.getElementById('app').innerHTML=alertsHtml()+views[state.view]();document.getElementById('breadcrumb').textContent=names[state.view];document.getElementById('basis-date').textContent='기준일 '+dateLabel(state.date);document.querySelectorAll('[data-view]').forEach(b=>{b.classList.toggle('active',b.dataset.view===state.view);if(b.dataset.view===state.view)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current')});document.getElementById('nav-shortage').textContent=shortage().length;const mappingCount=data.active?data.setup.filter(x=>!x.id).length:data.seed.length-items.length;document.getElementById('nav-mapping').textContent=mappingCount;document.getElementById('nav-mapping').hidden=!mappingCount;hydrate();if(state.view==='overview')updateSearchDropdown();if(focus){const e=document.getElementById(focus);if(e){e.focus();if(typeof e.setSelectionRange==='function'&&ss!==null)try{e.setSelectionRange(ss,se)}catch{}}}}
+function render(){if(embeddedInventory&&(!data.active||state.view==="mapping")){document.getElementById("app").innerHTML=alertsHtml()+'<section class="panel" style="padding:24px"><h2>재고 상품관리</h2><p>등록할 상품을 선택한 뒤 재고관리를 시작하세요.</p><a class="btn primary" href="/inventory/products" target="_top">재고 상품관리 열기</a></section>';hydrate();return}if(!data.active)state.view="mapping";document.querySelectorAll('details[data-fold]').forEach(e=>state.folds[e.dataset.fold]=e.open);const focus=document.activeElement?.id,ss=document.activeElement?.selectionStart,se=document.activeElement?.selectionEnd;const views={overview,mapping};state.view=resolveView(state.view);document.getElementById('app').innerHTML=alertsHtml()+views[state.view]();document.getElementById('breadcrumb').textContent=names[state.view];document.getElementById('basis-date').textContent='기준일 '+dateLabel(state.date);document.querySelectorAll('[data-view]').forEach(b=>{b.classList.toggle('active',b.dataset.view===state.view);if(b.dataset.view===state.view)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current')});document.getElementById('nav-shortage').textContent=shortage().length;const mappingCount=data.active?data.setup.filter(x=>!x.id).length:data.seed.length-items.length;document.getElementById('nav-mapping').textContent=mappingCount;document.getElementById('nav-mapping').hidden=!mappingCount;hydrate();if(state.view==='overview')updateSearchDropdown();livePaint();if(focus){const e=document.getElementById(focus);if(e){e.focus();if(typeof e.setSelectionRange==='function'&&ss!==null)try{e.setSelectionRange(ss,se)}catch{}}}}
 function resolveView(view){return Object.hasOwn(names,view)?view:'overview'}
 function go(view){if(setupDirty){toast('설정을 먼저 저장하거나 새로고침하세요.');return}view=resolveView(view);if(embeddedInventory&&view==="mapping"){window.top.location.href="/inventory/products";return}state.view=view;state.searchOpen=false;document.getElementById('sidebar').classList.remove('open');history.replaceState(null,'','#'+view);render();window.scrollTo({top:0,behavior:'instant'})}
 let toastTimer;function toast(text){const el=document.getElementById('toast');el.textContent=text;el.hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>el.hidden=true,4800)}
@@ -454,7 +455,180 @@ function receipts(id=null){const product=id===null?null:pById(id),rows=effective
 function downloadCsv(filename,rows){rows=rows.map(row=>row.map(v=>typeof v==="string"&&/^[=+@-]/.test(v)?"'"+v:v));const text='\ufeff'+rows.map(row=>row.map(v=>'"'+String(v).replace(/"/g,'""')+'"').join(',')).join('\r\n');const url=URL.createObjectURL(new Blob([text],{type:'text/csv;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download=filename;a.click();setTimeout(()=>URL.revokeObjectURL(url),5000);toast('매입 전표 CSV를 내려받았습니다.')}
 
 state.setCell=setDraftCell;if(server)return {state,shortageText,resetChanges,prepareEdits,recordManual,locked,undoBatch,addBatch,rolloverRows,netPosition,agedStockQuantity,remaining,ordered,opening,incoming,waves,dayAfter,sumQuantity,unresolved,priceUnitKey,latestPurchaseCost,receiptRows};
-let submitting=false;
+let submitting=false,liveCheck=()=>true,liveResume=()=>{},livePaint=()=>{};
+// Only a notification or a reconnect requests data. Heartbeats check the link.
+function startLive(){
+ if(!embeddedInventory||typeof EventSource==='undefined'||state.view!=='overview')return;
+ const by=id=>document.getElementById(id);
+ let source,watch,retry,readRetry,failedAt=0,timer,busy=false,queued=false,waiting=null,connected=false;
+ let health='connecting',issue='',message='';
+ function paint(){
+  const el=by('live-status');
+  if(!el)return;
+  el.dataset.status=issue?'waiting':health;
+  el.textContent=issue?message:({online:'실시간 연결',connecting:'재연결 중',offline:'연결 끊김'})[health];
+  el.disabled=!issue&&health!=='offline';
+  el.title=issue?'눌러서 변경 확인':health==='offline'?'다시 연결':'1~3차 주문과 전표 변경을 자동 반영합니다.';
+ }
+ function offline(){
+  connected=false;
+  failedAt=failedAt||Date.now();
+  health=Date.now()-failedAt>=30000?'offline':'connecting';paint();
+ }
+ function connect(){
+  clearTimeout(retry);clearTimeout(watch);source?.close();
+  source=new EventSource(inventoryApiRoot+'live');
+  const arm=()=>{clearTimeout(watch);watch=setTimeout(()=>{offline();connect()},45000)};
+  arm();
+  source.onerror=()=>{offline();source.close();retry=setTimeout(connect,3500)};
+  source.onmessage=e=>{
+   arm();
+   if(e.data==='offline'){offline();return}
+   if(e.data==='sync'||!connected){connected=true;request()}
+  };
+ }
+ function request(){
+  queued=true;clearTimeout(readRetry);clearTimeout(timer);timer=setTimeout(sync,100);
+ }
+ function hold(){
+  return submitting||setupDirty||state.searchComposing||document.querySelector('dialog[open]')||state.view!=='overview';
+ }
+ function defer(next,reason,label){
+  waiting=next;issue=reason;message=label;paint();
+ }
+ function saved(p,c){
+  return [c.opening(p),c.incoming(p),...c.waves(p),c.remaining(p)];
+ }
+ const fields=[...EDIT_FIELDS,'remaining'];
+ const local={opening,incoming,waves,remaining};
+ function conflicts(next){
+  const calc=createInventory(next,true),problems=[];
+  const index=new Map(next.items.map(p=>[p.id,p]));
+  for(const p of items){
+   const draft=state.draft[p.id],other=index.get(p.id);
+   if(!draft||!other)continue;
+   const before=saved(p,local),after=saved(other,calc);
+   fields.forEach((f,i)=>{
+    const raw=draft[f==='remaining'?'remainingRaw':f];
+    if(raw==null||raw==='')return;
+    if((before[i]!==after[i]||f==='incoming'&&data.receiptRev!==next.receiptRev||
+        f==='remaining'&&before.some((v,j)=>v!==after[j]))&&Number(raw)!==after[i])
+      problems.push({id:p.id,f,name:p.name,raw,value:after[i]});
+   });
+  }
+  return problems;
+ }
+ function cells(){
+  const values=new Map();
+  document.querySelectorAll('[data-stock-row]').forEach(row=>{
+   values.set(row.dataset.stockRow,Array.from(row.cells,c=>c.querySelector('input')?.value??c.textContent));
+  });
+  return values;
+ }
+ function merge(next){
+  const active=document.activeElement,typed=active?.dataset?.cell?active.value:null;
+  const scroll=document.querySelector('.stock-sheet-scroll');
+  const top=scroll?.scrollTop,left=scroll?.scrollLeft,x=window.scrollX,y=window.scrollY;
+  const old=cells(),oldSerial=serial,receipts=data.receiptRev!==next.receiptRev;
+  const oldDraft=state.draft;
+  Object.assign(data,next);
+  ({items,purchaseRecords,receiptLinks,journal,materials,dates}=data);
+  serial=data.serial;
+  Object.assign(state,{orders:data.orders,adjustments:data.adjustments,dayOpenings:{[data.date]:data.openings},rolloverHistory:dates,draft:{}});
+  if(!items.some(p=>p.id===state.selected))state.selected=items[0]?.id||0;
+  currentRecords=purchaseRecords.filter(r=>r.day===data.date);
+  priceIndex.clear();
+  for(const r of purchaseRecords){
+   if(!priceIndex.has(r.raw_material_id))priceIndex.set(r.raw_material_id,[]);
+   priceIndex.get(r.raw_material_id).push(r);
+  }
+  for(const p of items){
+   const d=oldDraft[p.id];if(!d)continue;
+   for(const f of fields){
+    const value=d[f==='remaining'?'remainingRaw':f];
+    if(value!=null&&value!=='')setDraftCell(p,f,value);
+   }
+  }
+  state.suppressSearchFocus=true;
+  try{render()}finally{state.suppressSearchFocus=false}
+  if(typed!==null&&by(active.id))by(active.id).value=typed;
+  const sheet=document.querySelector('.stock-sheet-scroll');
+  if(sheet){sheet.scrollTop=top||0;sheet.scrollLeft=left||0}
+  window.scrollTo(x,y);
+  const now=cells();
+  document.querySelectorAll('[data-stock-row]').forEach(row=>{
+   const key=row.dataset.stockRow,prior=old.get(key);
+   if(!prior)return;
+   Array.from(row.cells).forEach((td,i)=>{
+    if(i&&prior[i]!==now.get(key)[i])td.classList.add('live-changed');
+   });
+  });
+  const batch=journal.find(b=>b.id>oldSerial&&b.source&&!b.undone);
+  toast(batch?(batch.w+1)+'차 주문수량이 반영되었습니다.':receipts?'당일 전표 기준으로 입고수량을 갱신했습니다.':'최신 재고를 반영했습니다.');
+  paint();
+ }
+ function apply(next,review=false){
+  if(next.version===data.version){waiting=null;issue='';paint();return}
+  const changedDate=next.date!==data.date;
+  const newUnits=Object.keys(state.draft).some(id=>next.items.find(p=>p.id===+id)?.unit!==pById(id).unit);
+  if(changedDate||newUnits||next.active!==data.active){
+   defer(next,'date',changedDate?'마감이월 확인':'품목 변경 확인');
+   if(review&&confirm('작업일 또는 품목 기준이 변경되었습니다. '+(hasDirtyDraft()?'저장 전 입력을 버리고 ':'')+'최신 화면을 여시겠습니까?')){
+    state.draft={};location.reload();
+   }
+   return;
+  }
+  const problems=conflicts(next);
+  if(problems.length){
+   defer(next,'conflict','수정 충돌 확인');
+   if(!review){toast('수정 중인 수량이 외부에서 변경되었습니다. 상단의 수정 충돌 확인을 눌러 주세요.');return}
+   const list=problems.map(v=>safe(v.name)+' '+FIELD_LABELS[v.f]+' · 입력 '+safe(v.raw)+' / 서버 '+fmt(v.value,8)).join('<br>');
+   modal('어떤 값을 적용할까요?',list+'<p>겹치지 않는 입력은 그대로 유지합니다. 내 입력을 유지하면 수정 저장 전까지 임시 상태로 남습니다.</p>',
+    btn('서버 값 적용','live-server')+btn('내 입력 유지','live-local','','primary'));
+   return;
+  }
+  waiting=null;issue='';merge(next);
+ }
+ async function sync(){
+  if(!queued||busy||hold())return;
+  queued=false;busy=true;
+  const version=data.version;
+  try{
+   const res=await fetch(inventoryApiRoot+'state',{cache:'no-store',signal:AbortSignal.timeout(35000)});
+   if(!res.ok)throw Error('state');
+   const next=await res.json();
+   if(hold()||data.version!==version||queued){queued=true;return}
+   if(connected){health='online';failedAt=0}
+   apply(next);
+  }catch(err){offline();clearTimeout(readRetry);readRetry=setTimeout(request,4000)}
+  finally{busy=false;if(queued&&!hold())request()}
+ }
+ document.addEventListener('close',()=>{if(queued)request()},true);
+ document.addEventListener('compositionend',()=>{if(queued)request()});
+ document.addEventListener('click',e=>{
+  const action=e.target.closest('button')?.dataset.action;
+  if(action==='live-review'){
+   if(waiting)apply(waiting,true);else connect();
+  }
+  if(action==='live-server'||action==='live-local'){
+   const next=waiting;
+   closeModal();
+   if(!next)return;
+   if(action==='live-server')for(const {id,f} of conflicts(next)){
+    delete state.draft[id][f==='remaining'?'remainingRaw':f];
+   }
+   issue='';waiting=null;merge(next);
+  }
+ },true);
+ window.addEventListener('online',connect);
+ window.addEventListener('pageshow',e=>{if(e.persisted)connect()});
+ window.addEventListener('pagehide',()=>{source?.close();[retry,readRetry,timer,watch].forEach(clearTimeout)});
+ liveCheck=()=>{if(!waiting)return true;apply(waiting,true);return false};
+ livePaint=paint;
+ liveResume=()=>{if(queued)request()};
+ connect();
+}
+
 async function api(route,body){
  const r=await fetch(inventoryApiRoot+route,body?{method:'POST',headers:{'Content-Type':'application/json','X-Farm':'1'},body:JSON.stringify(body)}:{cache:'no-store'});
  const data=await r.json();if(!r.ok)throw Error(data.error||'연결 실패');return data
@@ -462,7 +636,7 @@ async function api(route,body){
 function refreshPage(){if(!hasDirtyDraft()&&!setupDirty||confirm('저장 전 입력을 버리고 다시 불러올까요?'))location.reload()}
 let setupDirty=false;
 async function getDay(date){try{return await api('archive?date='+date)}catch(e){alert(e.message)}}
-function about(){modal('재고관리 안내','<p>매입은 작업일의 확정 전표에서 읽습니다. 변경된 전표와 stock 등록은 새로고침으로 확인하세요.</p><p>12.28 실사 이월분은 실제 입고일을 알 수 없어 12.28부터 경과일을 계산합니다. 기초 원가는 당시 최근 매입단가를 기준으로 합니다.</p><p>새로 입력한 수량은 별도 실사 조정입니다. 입력 실수는 되돌리기에서 취소하세요. 마감한 날은 수정할 수 없습니다.</p>')}
+function about(){modal('재고관리 안내','<p>매입은 작업일의 확정 전표에서 읽습니다. 전표 변경 시 해당 작업일의 수기 입고 전체를 전표 합계로 교체합니다. 차수 등록도 실시간으로 반영합니다.</p><p>12.28 실사 이월분은 실제 입고일을 알 수 없어 12.28부터 경과일을 계산합니다. 기초 원가는 당시 최근 매입단가를 기준으로 합니다.</p><p>새로 입력한 수량은 별도 실사 조정입니다. 입력 실수는 되돌리기에서 취소하세요. 마감한 날은 수정할 수 없습니다.</p>')}
 async function write(kind,fields){
  if(submitting)return;if(['retry','ack'].includes(kind)&&(setupDirty||hasDirtyDraft()))return toast('저장 전 입력을 먼저 확인하세요.');
  submitting=true;
@@ -473,7 +647,7 @@ async function write(kind,fields){
   sessionStorage.setItem('farm_selected',String(state.selected));setupDirty=false;state.draft={};
   if(kind==='setup'&&fields.activate)history.replaceState(null,'','#overview');
   location.reload()
- }catch(e){submitting=false;alert(e.message+'\n저장 여부가 불명확하면 새로고침 후 이력을 확인하세요.')}
+ }catch(e){submitting=false;liveResume();alert(e.message+'\n저장 여부가 불명확하면 새로고침 후 이력을 확인하세요.')}
 }
 // Keep a popup count independent of unfinished edits on the main sheet.
 // The same ledger calculation validates both forms before the server commits it.
@@ -499,7 +673,7 @@ async function saveEditor(fields){
    const next=document.querySelector('.stock-sheet-scroll');
    if(next&&scroller){next.scrollTop=top;next.scrollLeft=left}
   }
- }finally{submitting=false}
+ }finally{submitting=false;liveResume()}
 }
 const countEditor=window.InventoryCountEditor?.mount({
  data,rowPreview,fieldAdjustmentLabel,fmt,safe,toast,ic,saveEditor,
@@ -521,7 +695,7 @@ function alertsHtml(){
   '<summary title="미연결 품목은 재고와 주문 합계에서 제외됩니다.">미연결 품목 '+pending.length+'개</summary>'+
   '<div>'+pending.map(x=>safe(x.name)).join('<br>')+'</div></details>'+
   btn('품목 연결','mapping','','small')+'</div>':'';
- return mappingNotice+(data.autoNotice?banner("자동 마감 대기 · "+data.autoNotice,btn("새로고침","refresh","","small")):"")+(data.date!==data.now?banner('현재 작업일 '+data.date+' · 한국 날짜 '+data.now+' · 등록 전 작업일을 확인하세요.'):'')+
+ return mappingNotice+(data.autoNotice?banner("자동 마감 대기 · "+data.autoNotice,''):"")+(data.date!==data.now?banner('현재 작업일 '+data.date+' · 한국 날짜 '+data.now+' · 등록 전 작업일을 확인하세요.'):'')+
  pendingActions+
  (data.blockers.length?banner(data.blockers.join(' / ')):'')+
  (data.drift.length?banner('마감 뒤 매입 변경 · '+data.drift.join(', ')+' · 이월 재고와 원가를 대조하세요.',btn('확인 처리','ack','','small')):'');
@@ -754,7 +928,7 @@ document.addEventListener('keydown',event=>{if(event.target.id==='stock-search')
 window.addEventListener('hashchange',()=>{const hash=location.hash.slice(1),view=resolveView(hash);if(view!==state.view||hash!==view)go(view)});
 const lastItem=Number(sessionStorage.getItem('farm_selected'));
 if(items.some(p=>p.id===lastItem))state.selected=lastItem;
-state.view=resolveView(location.hash.slice(1));if(location.hash.slice(1)==='stock')history.replaceState(null,'','#overview');render();hydrate();
+state.view=resolveView(location.hash.slice(1));if(location.hash.slice(1)==='stock')history.replaceState(null,'','#overview');render();hydrate();startLive();
 
 }
 if(typeof module!=='undefined')module.exports=createInventory;
