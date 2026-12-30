@@ -158,6 +158,46 @@ button:disabled{opacity:.45;cursor:not-allowed}
 .table-extra,.order-item{display:flex;align-items:center;gap:8px}.table-extra{margin-left:auto}
 #short-txt[hidden]{display:none!important}.order-item{border-bottom:1px solid #eee;padding:5px}.order-item strong{margin-right:auto}
 .reset-list{display:grid;gap:10px}.reset-list label{background:#f5f8f6;padding:10px;cursor:pointer}.reset-list input{width:auto}
+/* Excel-like compact density for the desktop Today inventory table only. */
+@media (min-width:741px) and (pointer:fine) {
+  .overview-workspace .stock-panel,
+  .overview-workspace > .toolbar,
+  .overview-workspace > .help-fold {max-width:784px}
+  .overview-workspace .stock-sheet {
+    table-layout:fixed;
+    width:782px;
+    min-width:782px;
+  }
+  .overview-workspace .stock-sheet .sheet-col-product {width:180px}
+  .overview-workspace .stock-sheet :is(.sheet-col-base,.sheet-col-incoming,.sheet-col-wave) {width:70px}
+  .overview-workspace .stock-sheet :is(.sheet-col-hold,.sheet-col-orders,.sheet-col-remaining) {width:84px}
+  .overview-workspace .stock-sheet tr>th,
+  .overview-workspace .stock-sheet tr>td {font-size:13px;line-height:17px;padding:0 4px}
+  .overview-workspace .stock-sheet tr>th {height:24px}
+  .overview-workspace .stock-sheet tr>td {height:22px}
+  .overview-workspace .stock-sheet tr>th:first-child,
+  .overview-workspace .stock-sheet tr>td:first-child {
+    min-width:0;max-width:none;width:180px;white-space:normal
+  }
+  .overview-workspace .stock-sheet tr .cell-input {
+    width:100%;max-width:none;height:20px;min-height:20px;
+    font-size:13px;line-height:17px;padding:0 2px
+  }
+  .overview-workspace .stock-sheet .auto-total b {font-size:13px}
+  .overview-workspace .stock-sheet .stock-product-label {gap:1px 4px}
+  .overview-workspace .stock-sheet tr .product-link {
+    font-size:13px;line-height:17px;max-width:100%;
+    white-space:normal;word-break:keep-all;overflow-wrap:anywhere
+  }
+  .overview-workspace .stock-sheet .stock-product-label .tag,
+  .overview-workspace .stock-sheet tr .aged-stock-badge {
+    margin:0;padding:1px 4px;min-height:18px;
+    font-size:11px;line-height:15px;max-width:100%;
+    white-space:normal;overflow-wrap:anywhere
+  }
+  .overview-workspace .stock-sheet .aged-stock-slot {max-width:100%}
+  .overview-workspace .stock-sheet tr>td.empty {height:60px;padding:12px}
+}
 </style>
 <link rel="stylesheet" href="./count-editor.css">
 </head>
