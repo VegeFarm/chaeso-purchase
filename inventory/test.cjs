@@ -875,6 +875,17 @@ test('오늘 재고 · 품목과 기간 변경 시 입력표 유지 및 합산 �
  assert(side.innerHTML.includes('1,857 원/kg'));
  click({sideDays:'30'});
  assert.equal(side.innerHTML.split('data-day=').length-1,30);
+ const type=(field,value)=>events.input.forEach(fn=>fn({target:{closest:()=>null,dataset:{cell:'2',field},value}}));
+ type('incoming','8');
+ assert.match(side.innerHTML,/저장 전 미리보기/);
+ assert.match(side.innerHTML,/남은수량<strong[^>]*>10 kg/);
+ assert.match(side.innerHTML,/<td>8<\/td><td data-sold>4/);
+ type('opening','2.5');
+ assert.match(side.innerHTML,/남은수량<strong[^>]*>6.5 kg/);
+ type('incoming','0');
+ assert.match(side.innerHTML,/남은수량<strong[^>]*>-1.5 kg/);
+ type('incoming','');type('opening','');
+ assert.doesNotMatch(side.innerHTML,/저장 전 미리보기/);
  assert.equal(app.innerHTML,'preserve');
 });
 

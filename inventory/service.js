@@ -595,7 +595,16 @@ async function handle(kind,a={},role='admin'){
    requireThat(d.drift.length,'변경 없음');head.accepted=d.past;
   }else{
    requireThat(head.active,'품목 설정 후 시작하세요.');
-   if(kind==='reset'){
+   if(kind==='reset'&&a.restoreReceipts===true){
+    requireThat(a.confirmed===true&&!a.fields,'입고 교체를 확인하세요.');
+    requireThat(!c.unresolved().length&&!d.blockers.length,'미처리 전표와 입고 단위를 먼저 확인하세요.');
+    requireThat(head.adjustments.some(e=>e.kind==='incoming'&&!e.undone),'교체할 수기 입고가 없습니다.');
+    // Reuse the same invalidation path as a new receipt, under the write lock.
+    await q('INSERT INTO cf_inventory_receipt_rev(day,rev) VALUES($1,1) ON CONFLICT(day) DO UPDATE SET rev=cf_inventory_receipt_rev.rev+1',[head.date]);
+    const next=await load(q);
+    for(const p of next.data.items)requireThat(!next.calc.netPosition(p).sourceIssue,p.name+' 실사 수량을 먼저 확인하세요.');
+    Object.assign(head,next.head);
+   }else if(kind==='reset'){
     const labels={opening:'재고',incoming:'입고',wave0:'1차',wave1:'2차',wave2:'3차'};
     requireThat(Array.isArray(a.fields)&&a.fields.length&&a.fields.every(k=>Object.hasOwn(labels,k))&&a.confirmed===true,'초기화할 열을 확인하세요.');
     const fields=[...new Set(a.fields)];

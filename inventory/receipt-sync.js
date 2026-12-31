@@ -7,6 +7,28 @@ async function install(q,local){
  ON CONFLICT(day) DO UPDATE SET rev=cf_inventory_receipt_rev.rev+1;`;
  const valid=ref=>`${ref}.line_id IS NOT NULL AND ${ref}.quantity>0 AND ${ref}.amount>0`;
  const changed=['day','line_id','quantity','material_id','amount'].map(k=>`OLD.${k} IS DISTINCT FROM NEW.${k}`).join(' OR ');
+ // A status change can remove or restore a receipt without rewriting its record.
+ // Increment the same day counter even when two changes restore the old total.
+ for(const [table,columns,when,match] of [
+  ['purchase_slips','cancelled,legacy','OLD.cancelled IS DISTINCT FROM NEW.cancelled OR OLD.legacy IS DISTINCT FROM NEW.legacy','l.slip_id=NEW.id'],
+  ['purchase_lines','status',"(OLD.status='입력완료') IS DISTINCT FROM (NEW.status='입력완료')",'l.id=NEW.id']
+ ]){
+  const name='cf_receipt_status_'+table;
+  const refresh=`INSERT INTO cf_inventory_receipt_rev(day,rev)
+   SELECT DISTINCT CAST(r.day AS TEXT),1 FROM purchase_records r
+   JOIN purchase_lines l ON l.id=r.line_id WHERE ${match} AND r.quantity>0 AND r.amount>0
+   ON CONFLICT(day) DO UPDATE SET rev=cf_inventory_receipt_rev.rev+1;`;
+  if(local){
+   await q(`CREATE TRIGGER IF NOT EXISTS ${name} AFTER UPDATE OF ${columns} ON ${table}
+    WHEN (${when}) BEGIN ${refresh} END`);
+  }else{
+   await q(`CREATE OR REPLACE FUNCTION public.${name}() RETURNS trigger LANGUAGE plpgsql AS $fn$
+    BEGIN ${refresh} RETURN NULL; END; $fn$`);
+   await q('DROP TRIGGER IF EXISTS '+name+' ON '+table);
+   await q(`CREATE TRIGGER ${name} AFTER UPDATE OF ${columns} ON ${table}
+    FOR EACH ROW WHEN (${when}) EXECUTE FUNCTION public.${name}()`);
+  }
+ }
  if(local){
   for(const [op,ref,when] of [['INSERT','NEW',valid('NEW')],['DELETE','OLD',valid('OLD')],
    ['UPDATE','NEW',`(${changed}) AND (${valid('NEW')} OR ${valid('OLD')})`]]){

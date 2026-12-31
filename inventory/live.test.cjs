@@ -51,6 +51,33 @@ test('수기 입고 교체와 실시간 재고 반영',async t=>{
   db.exec('DELETE FROM purchase_records WHERE id=2');
   assert.equal((await stock())[0].incoming,60);
  });
+ await t.test('입고 전체 교체, 수기 재수정과 동일 전표 재반영',async()=>{
+  await post('edit',{draft:{1:{opening:'20',incoming:'60',wave0:'30',wave1:'20',wave2:'10'},2:{incoming:'19'}},confirmed:true});
+  db.exec('UPDATE purchase_records SET quantity=1000 WHERE id=1');
+  const check=async(opening,incoming,remaining,other)=>{
+   const [x,y]=await stock();
+   assert.deepEqual([x.opening,x.incoming,x.waves,x.remaining,y.incoming],[opening,incoming,[30,20,10],remaining,other]);
+  };
+  await check(20,100,60,0);
+  await post('edit',{draft:{1:{incoming:'80'}},confirmed:true});
+  await check(20,80,40,0);
+  await post('edit',{draft:{1:{opening:'30'},2:{incoming:'3'}},confirmed:true});
+  await check(30,80,50,3);
+  await assert.rejects(post('reset',{restoreReceipts:true}),/확인/);
+  await check(30,80,50,3);
+  const request=await cmd('reset',{restoreReceipts:true,confirmed:true});
+  await handle('reset',request);
+  assert((await handle('reset',request)).duplicate);
+  await check(30,100,70,0);
+  await post('edit',{draft:{1:{incoming:'60'}},confirmed:true});
+  db.exec('UPDATE purchase_slips SET cancelled=1 WHERE id=1');
+  await check(30,0,-30,0);
+  db.exec('UPDATE purchase_slips SET cancelled=0 WHERE id=1');
+  await check(30,100,70,0);
+  await post('edit',{draft:{1:{incoming:'60'}},confirmed:true});
+  db.exec("UPDATE purchase_lines SET status='대기' WHERE id=1;UPDATE purchase_lines SET status='입력완료' WHERE id=1");
+  await check(30,100,70,0);
+ });
  await t.test('연결 복구, 수기 입력 유지, 충돌 방지, 마감 확인',async()=>{
   const fs=require('node:fs'),vm=require('node:vm');
   let source,next=before,reads=0;
